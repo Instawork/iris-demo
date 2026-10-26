@@ -162,10 +162,26 @@ export interface Directory {
 
 export type RequirementId = "background" | "i9" | "orientation" | "foodHandler" | "alcohol"
 
+/** How Iris confirmed a document: the agency attests it, then Iris checks it with whoever issued it. */
+export interface Verification {
+  checkedWith: string
+  reference: string
+  at: string
+  result: "verified" | "needs_review" | "rejected"
+  /** Why Iris couldn't confirm it. */
+  reason?: string
+  attestedBy: string
+  file?: string
+  /** Compass compliance's call on one Iris couldn't confirm. */
+  reviewedBy?: string
+  reviewNote?: string
+}
+
 export interface ComplianceItem {
   status: "complete" | "pending" | "missing"
   completedOn?: string
   expiresOn?: string
+  verification?: Verification
 }
 
 export type ComplianceState = "complete" | "pending" | "missing" | "expiring" | "expired" | "not_required"
@@ -207,6 +223,31 @@ export interface RateCard {
   source: "manual" | "upload" | "api"
   uploadId?: string
   rateReview?: RateReview
+}
+
+export interface RateValues {
+  proRate: number
+  billRate: number
+  markupPct: number
+  status: RateCard["status"]
+}
+
+/** One change to one rate card, kept even after the card is gone. */
+export interface RateChange {
+  id: string
+  at: string
+  by: string
+  cardId: string
+  supplierId: string
+  cityId: string
+  positionId: string
+  action: "added" | "changed" | "removed"
+  /** Where it came from: typed in, a CSV upload, the agency's system, onboarding, or an answer to Compass's review. */
+  source: "manual" | "upload" | "api" | "onboarding" | "review"
+  from?: RateValues
+  to?: RateValues
+  uploadId?: string
+  note?: string
 }
 
 /** Compass asking an agency to review a rate that runs above what the other agencies charge for the same city and role. */
@@ -570,6 +611,7 @@ export interface Counters {
   rev: number
   act: number
   rep: number
+  rlog: number
 }
 
 export interface DemoData {
@@ -579,6 +621,8 @@ export interface DemoData {
   seededAt?: string
   pros: Pro[]
   rateCards: RateCard[]
+  /** Every rate card change, newest first. */
+  rateLog: RateChange[]
   groups: ShiftGroup[]
   timesheets: Timesheet[]
   invoices: Invoice[]
