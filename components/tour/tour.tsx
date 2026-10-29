@@ -2,23 +2,23 @@
 
 import { AnimatePresence, motion } from "motion/react"
 import { useRouter } from "next/navigation"
-import { ArrowRight, Check, CornerDownLeft, MousePointerClick, RotateCcw, WandSparkles, X } from "lucide-react"
+import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, MousePointerClick, RotateCcw, WandSparkles, X } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 
 import { useAgentThreads } from "@/components/agent/agent-store"
-import { compose } from "@/components/agent/agent-thread"
 import { WorkspaceAvatar } from "@/components/brand/org-avatar"
 import { SIDES, SideBadge } from "@/components/common/side-badge"
-import { COMPOSER_ID } from "@/components/home/agent-home"
 import {
   CHAPTERS,
   CHAPTER_ORDER,
   SCRIPT,
   STEPS,
-  handOff,
+  advance,
   handedOff,
   indexOf,
+  nextClick,
   pilotStopped,
+  startOf,
   stopPilot,
   type ChapterId,
   type Placement,
@@ -29,6 +29,7 @@ import {
   type TourStep,
 } from "@/components/tour/script"
 import { Button } from "@/components/ui/button"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useTour } from "@/hooks/use-tour"
 import { useUi } from "@/hooks/use-ui"
 import { workspace } from "@/lib/reference"
@@ -211,6 +212,63 @@ export function Tour() {
 
 /* ---------------------------------- Steps ---------------------------------- */
 
+/** The step before or after this one, skipping the part cards between them. The finale is after the last. */
+const neighbor = (step: TourStep, by: -1 | 1) => {
+  for (let i = indexOf(step.id) + by; i >= 0 && i < SCRIPT.length; i += by) {
+    const item = SCRIPT[i]
+    if (item.kind === "step" || item.kind === "finale") return i
+  }
+  return undefined
+}
+
+/** Stops Iris's cursor and closes the dialog or agent sheet a step left open. */
+function clearStage() {
+  stopPilot()
+  if (topModal()) document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }))
+  useUi.getState().setAgentOpen(false)
+}
+
+/** Opens a part's card. Its Continue sets the side and page, so parts can be played in any order. */
+function openPart(chapter: ChapterId) {
+  clearStage()
+  useTour.getState().go(startOf(chapter))
+}
+
+const partBeside = (chapter: ChapterId, by: -1 | 1): ChapterId | undefined => CHAPTER_ORDER[CHAPTER_ORDER.indexOf(chapter) + by]
+
+/** 1 to 5 pick that part, and Shift with an arrow the part before or after `chapter`. */
+const partKey = (e: KeyboardEvent, chapter?: ChapterId): ChapterId | undefined => {
+  if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing || ownsArrows(e.target)) return undefined
+  const n = Number(e.key)
+  if (!e.shiftKey && Number.isInteger(n) && n >= 1 && n <= CHAPTER_ORDER.length) return CHAPTER_ORDER[n - 1]
+  if (!e.shiftKey || !chapter || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return undefined
+  return partBeside(chapter, e.key === "ArrowLeft" ? -1 : 1)
+}
+
+/** Moves the tour to any step, back or ahead. Whatever is open closes, and the page and side follow. */
+async function jumpTo(index: number, push: (href: string) => void) {
+  const item = SCRIPT[index]
+  if (!item) return
+  clearStage()
+  if (item.kind !== "step") return useTour.getState().go(index)
+  const store = useStore.getState()
+  const switching = store.workspaceId !== item.wsId ? store.setWorkspace(item.wsId) : undefined
+  const href = item.href(contextNow())
+  push(href)
+  await Promise.all([switching, arrivedAt(href)])
+  useTour.getState().go(index)
+}
+
+/** Enter belongs to a text box with something in it, which sends or breaks the line, and to widgets that pick with it. Otherwise it's the tour's. */
+const ownsEnter = (target: EventTarget | null) =>
+  target instanceof Element &&
+  ((target instanceof HTMLTextAreaElement && !!target.value.trim()) ||
+    !!target.closest('[data-tour-layer], select, [contenteditable="true"], [role="menu"], [role="listbox"], [role="combobox"], [role="radiogroup"], [role="grid"]'))
+
+/** Keys that belong to what has focus, like arrows in a tab list or a text field. */
+const ownsArrows = (target: EventTarget | null) =>
+  target instanceof Element && !!target.closest('input, textarea, select, [contenteditable="true"], [role="tablist"], [role="radiogroup"], [role="menu"], [role="listbox"], [role="slider"], [role="grid"]')
+
 function StepScreen({ step }: { step: TourStep }) {
   const router = useRouter()
   useStore((s) => s.data)
@@ -218,8 +276,8 @@ function StepScreen({ step }: { step: TourStep }) {
   const [view, setView] = useState<{ step: string; view: View }>({ step: step.id, view: { mode: "pending" } })
   const enteredAt = useTour((s) => s.enteredAt)
   const [celebrate, setCelebrate] = useState<{ step: string; at?: string; message: string; kept: boolean }>()
-  /** The visit of the step "Do it for me" is playing, and the one that's already done and closing. */
-  const [piloting, setPiloting] = useState<string>()
+  /** The visit of the step "Do it for me" is playing, and whether it's typing a screen in. */
+  const [piloting, setPiloting] = useState<{ visit: string; filling: boolean }>()
   const closing = useRef<string>(undefined)
   const leaving = useRef<string>(undefined)
   const vp = useViewport()
@@ -330,22 +388,21 @@ function StepScreen({ step }: { step: TourStep }) {
     if (useTour.getState().enteredAt === at) useTour.getState().finish(step.id, how)
   }
   const visit = enteredAt
-  const flying = piloting === visit
+  const flying = piloting?.visit === visit
   const handoff = mine && mode === "ready" ? handedOff() : undefined
-  const canFill = !!step.fill?.when(ctx) && !handoff
-  const fill = async () => {
-    if (!step.fill) return
-    setPiloting(visit)
+  const canAdvance = mode === "ready" && (!!handoff || !!step.fill?.when(ctx) || !!nextClick(step, ctx))
+  const act = async () => {
+    setPiloting({ visit, filling: !handedOff() && !!step.fill?.when(contextNow()) })
     try {
-      handOff(await step.fill.run(contextNow(), api))
+      await advance(step, contextNow(), api)
     } catch (error) {
       if (!pilotStopped(error)) throw error
     } finally {
-      setPiloting((p) => (p === visit ? undefined : p))
+      setPiloting((p) => (p?.visit === visit ? undefined : p))
     }
   }
   const skip = async () => {
-    setPiloting(visit)
+    setPiloting({ visit, filling: false })
     try {
       await step.skip(contextNow(), api)
       // The server confirms what was done a moment later. Give the step that long to notice and show its success.
@@ -355,7 +412,7 @@ function StepScreen({ step }: { step: TourStep }) {
       if (!pilotStopped(error)) throw error
       return
     } finally {
-      setPiloting((p) => (p === visit ? undefined : p))
+      setPiloting((p) => (p?.visit === visit ? undefined : p))
     }
     if (useTour.getState().enteredAt !== visit || closing.current === visit) return
     await finish("skipped")
@@ -367,6 +424,53 @@ function StepScreen({ step }: { step: TourStep }) {
   }
 
   const pointer = mode === "ready" && pos.edge && pos.at !== undefined && !(party && !party.kept)
+  const jump = (index: number | undefined) => index !== undefined && void jumpTo(index, router.push)
+  const back = neighbor(step, -1)
+  const ahead = () => (done ? void finish("done") : jump(neighbor(step, 1)))
+  const handoffLabel = handoff?.textContent?.trim() || handoff?.getAttribute("aria-label") || undefined
+  /** What the card's main button does right now, for Enter. */
+  const primary =
+    !mine || flying
+      ? undefined
+      : party || (mode === "ready" && !handoffLabel && !text(step.action, ctx) && !step.example)
+        ? () => void finish("done")
+        : mode === "lost"
+          ? () => void skip()
+          : canAdvance
+            ? () => void act()
+            : mode === "away"
+              ? goThere
+              : undefined
+  /** While the card shows, Enter is the tour's even with nothing to press, so it can't reach a button on the page. */
+  const holdsEnter = mine && (showCard || mode === "away")
+  const keys = useRef({ back: () => jump(back), ahead, primary, holdsEnter, chapter: step.chapter })
+  useEffect(() => {
+    keys.current = { back: () => jump(back), ahead, primary, holdsEnter, chapter: step.chapter }
+  })
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Enter") {
+        if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.isComposing || ownsEnter(e.target) || !keys.current.holdsEnter) return
+        e.preventDefault()
+        e.stopPropagation()
+        if (!e.repeat) keys.current.primary?.()
+        return
+      }
+      const part = partKey(e, keys.current.chapter)
+      if (part) {
+        e.preventDefault()
+        if (!e.repeat) openPart(part)
+        return
+      }
+      if ((e.key !== "ArrowLeft" && e.key !== "ArrowRight") || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || ownsArrows(e.target)) return
+      e.preventDefault()
+      if (e.key === "ArrowLeft") keys.current.back()
+      else keys.current.ahead()
+    }
+    // Capturing, so Enter reaches the tour before a focused button or tab on the page acts on it.
+    window.addEventListener("keydown", onKey, true)
+    return () => window.removeEventListener("keydown", onKey, true)
+  }, [])
 
   return (
     <>
@@ -387,11 +491,16 @@ function StepScreen({ step }: { step: TourStep }) {
           mode={mode}
           done={done}
           flying={flying}
-          handoff={handoff?.textContent?.trim()}
-          canFill={canFill}
+          filling={flying && !!piloting?.filling}
+          handoff={handoffLabel}
+          canAdvance={canAdvance}
+          canBack={back !== undefined}
           onNext={() => void finish("done")}
-          onFill={() => void fill()}
+          onAdvance={() => void act()}
           onSkip={() => void skip()}
+          onBack={() => jump(back)}
+          onAhead={ahead}
+          onJump={jump}
         />
       </motion.div>
       <AnimatePresence>{mine && mode === "away" && <PausedPill step={step} ctx={ctx} onResume={goThere} />}</AnimatePresence>
@@ -455,27 +564,36 @@ function StepCard({
   mode,
   done,
   flying,
+  filling,
   handoff,
-  canFill,
+  canAdvance,
+  canBack,
   onNext,
-  onFill,
+  onAdvance,
   onSkip,
+  onBack,
+  onAhead,
+  onJump,
 }: {
   step: TourStep
   ctx: TourContext
   mode: View["mode"]
   done?: string
   flying: boolean
+  filling: boolean
   /** The label of the button Iris left for the player after filling the screen in. */
   handoff?: string
-  canFill: boolean
+  canAdvance: boolean
+  canBack: boolean
   onNext: () => void
-  onFill: () => void
+  onAdvance: () => void
   onSkip: () => void
+  onBack: () => void
+  onAhead: () => void
+  onJump: (index: number) => void
 }) {
   const meta = CHAPTERS[step.chapter]
   const Icon = meta.icon
-  const n = STEPS.indexOf(step) + 1
   const action = handoff ? `Click ${handoff}` : text(step.action, ctx)
   const following = SCRIPT[indexOf(step.id) + 1]
   const wrapsChapter = !following || following.kind === "finale" || (following.kind === "chapter" && following.chapter !== step.chapter)
@@ -483,6 +601,8 @@ function StepCard({
   const body = text(step.body, ctx)
   const status = step.status?.(ctx)
   const lost = mode === "lost"
+  const [parts, setParts] = useState(false)
+  const played = useTour((s) => s.done)
 
   return (
     <div
@@ -491,9 +611,17 @@ function StepCard({
       className="overflow-hidden rounded-2xl bg-foreground text-background shadow-overlay ring-1 ring-black/10 dark:ring-white/10"
     >
       <div className="flex items-center gap-2 pt-3 pr-2 pl-4">
-        <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[12px] font-medium whitespace-nowrap text-background/60">
-          <Icon className="size-3.5 shrink-0 text-brand dark:text-brand-foreground" strokeWidth={2.2} />
-          <span className="truncate">{meta.short}</span>
+        <span className="flex min-w-0 flex-1">
+          <button
+            type="button"
+            onClick={() => setParts((v) => !v)}
+            aria-expanded={parts}
+            className="-ml-1.5 flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] font-medium whitespace-nowrap text-background/60 transition-colors outline-none hover:bg-background/10 hover:text-background focus-visible:ring-2 focus-visible:ring-brand/60"
+          >
+            <Icon className="size-3.5 shrink-0 text-brand dark:text-brand-foreground" strokeWidth={2.2} />
+            <span className="truncate">{meta.short}</span>
+            <ChevronDown className={cn("size-3 shrink-0 transition-transform", parts && "rotate-180")} />
+          </button>
         </span>
         <SideBadge kind={workspace(step.wsId).kind} onDark size="sm" />
         <button
@@ -507,7 +635,60 @@ function StepCard({
       </div>
 
       {/* Swapped at once rather than after an exit: a page mid-navigation can hold an exit open and leave the old step on screen. */}
-        {done ? (
+        {parts ? (
+          <ul className="flex flex-col px-2 pt-2" aria-label="Parts">
+            {CHAPTER_ORDER.map((id) => {
+              const c = CHAPTERS[id]
+              const current = id === step.chapter
+              return (
+                <li key={id}>
+                  <button
+                    type="button"
+                    onClick={() => openPart(id)}
+                    className={cn(
+                      "flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-[13.5px] font-medium transition-colors outline-none hover:bg-background/10 focus-visible:bg-background/10",
+                      current ? "text-background" : "text-background/70",
+                    )}
+                  >
+                    <c.icon className="size-3.5 shrink-0 text-background/50" strokeWidth={2.2} />
+                    {c.label}
+                    {current && <span className="ml-auto text-[11.5px] text-background/45">Restart</span>}
+                  </button>
+                  {current && (
+                    <ol className="mb-1 ml-[15px] flex flex-col border-l border-background/15 pl-1.5" aria-label="Steps">
+                      {STEPS.filter((s) => s.chapter === id).map((s) => {
+                        const here = s.id === step.id
+                        return (
+                          <li key={s.id}>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setParts(false)
+                                if (!here) onJump(indexOf(s.id))
+                              }}
+                              aria-current={here ? "step" : undefined}
+                              className={cn(
+                                "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[12.5px] transition-colors outline-none hover:bg-background/10 focus-visible:bg-background/10",
+                                here ? "bg-background/10 font-semibold text-background" : "text-background/60",
+                              )}
+                            >
+                              {played.includes(s.id) ? (
+                                <Check className="size-3 shrink-0 text-brand dark:text-brand-foreground" strokeWidth={3} />
+                              ) : (
+                                <span className={cn("mx-[3px] size-1.5 shrink-0 rounded-full", here ? "bg-brand" : "bg-background/30")} />
+                              )}
+                              {s.label}
+                            </button>
+                          </li>
+                        )
+                      })}
+                    </ol>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        ) : done ? (
           <motion.div
             key="done"
             initial={{ opacity: 0, y: 6 }}
@@ -539,17 +720,16 @@ function StepCard({
                 {status}
               </p>
             )}
-            {flying ? (
+            {filling ? (
               <p className="flex items-center gap-2 px-4 pt-3 text-[12.5px] font-medium text-brand dark:text-brand-foreground">
                 <WandSparkles className="size-3.5 shrink-0 animate-pulse" />
                 Iris is filling it in
               </p>
             ) : (
               !lost &&
-              action &&
-              !step.example && (
+              action && (
               <p className="flex items-center gap-2 px-4 pt-3 text-[12.5px] font-medium text-brand dark:text-brand-foreground">
-                <MousePointerClick className="size-3.5 shrink-0" />
+                <ArrowRight className="size-3.5 shrink-0" />
                 {action}
               </p>
               )
@@ -558,25 +738,29 @@ function StepCard({
         )}
 
       <div className="flex items-center gap-3 px-4 pt-3.5 pb-3.5">
-        <Progress current={n - 1} chapter={step.chapter} />
+        <span className="-ml-1.5 flex items-center gap-1">
+          <StepArrow label="Previous step" disabled={!canBack} onClick={onBack}>
+            <ChevronLeft className="size-4" />
+          </StepArrow>
+          <PartBars chapter={step.chapter} filled={partFilled(step)} />
+          <StepArrow label={done ? "Next" : "Skip to the next step"} onClick={onAhead}>
+            <ChevronRight className="size-4" />
+          </StepArrow>
+        </span>
         <span className="ml-auto flex items-center gap-1">
           {flying ? null : done || (!action && !step.example) ? (
             <CardButton onClick={onNext}>
               Next <ArrowRight className="size-3.5" />
             </CardButton>
           ) : lost ? (
-            <CardButton onClick={onSkip}>
+            <CardButton onClick={onSkip} pilot>
               Do it for me <ArrowRight className="size-3.5" />
             </CardButton>
           ) : (
-            canFill && (
-              <button
-                type="button"
-                onClick={onFill}
-                className="h-7 rounded-md whitespace-nowrap px-2 text-[12.5px] font-medium text-background/55 transition-colors outline-none hover:bg-background/10 hover:text-background focus-visible:ring-2 focus-visible:ring-brand/60"
-              >
-                Fill it in for me
-              </button>
+            canAdvance && (
+              <CardButton onClick={onAdvance} pilot>
+                <MousePointerClick className="size-3.5" /> Do it for me
+              </CardButton>
             )
           )}
         </span>
@@ -586,44 +770,19 @@ function StepCard({
 }
 
 function Example({ text }: { text: string }) {
-  const [typed, setTyped] = useState(false)
   return (
     <div className="mx-4 mt-3 rounded-xl bg-background/[0.07] p-3 ring-1 ring-background/10">
       <p className="text-[13px] leading-snug text-background/90">“{text}”</p>
-      <AnimatePresence mode="wait" initial={false}>
-        {typed ? (
-          <motion.p
-            key="enter"
-            initial={{ opacity: 0, y: 4 }}
-            animate={{ opacity: 1, y: 0 }}
-            className="mt-2.5 flex items-center gap-1.5 text-[12.5px] font-medium text-brand dark:text-brand-foreground"
-          >
-            <CornerDownLeft className="size-3.5" /> Now press Enter to send it
-          </motion.p>
-        ) : (
-          <motion.button
-            key="type"
-            type="button"
-            exit={{ opacity: 0 }}
-            onClick={() => {
-              compose(COMPOSER_ID, text)
-              setTyped(true)
-            }}
-            className="mt-2.5 inline-flex h-7 items-center gap-1.5 rounded-lg bg-brand px-2.5 text-[12.5px] font-semibold text-brand-foreground transition-transform outline-none hover:-translate-y-px focus-visible:ring-2 focus-visible:ring-brand/60 active:translate-y-0"
-          >
-            <WandSparkles className="size-3.5" /> Type it for me
-          </motion.button>
-        )}
-      </AnimatePresence>
     </div>
   )
 }
 
-function CardButton({ onClick, children }: { onClick: () => void; children: React.ReactNode }) {
+function CardButton({ onClick, pilot, children }: { onClick: () => void; /** Iris's cursor sets off from here. */ pilot?: boolean; children: React.ReactNode }) {
   return (
     <button
       type="button"
       onClick={onClick}
+      data-tour-do={pilot ? "" : undefined}
       className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-brand px-3 text-[13px] font-semibold text-brand-foreground transition-transform outline-none hover:-translate-y-px focus-visible:ring-2 focus-visible:ring-brand/60 active:translate-y-0"
     >
       {children}
@@ -631,22 +790,69 @@ function CardButton({ onClick, children }: { onClick: () => void; children: Reac
   )
 }
 
-/** One bar per part. The part being played fills as its steps go by. */
-function Progress({ current, chapter }: { current: number; chapter: ChapterId }) {
-  const at = CHAPTER_ORDER.indexOf(chapter)
-  const part = STEPS.filter((s) => s.chapter === chapter)
-  const k = part.indexOf(STEPS[current])
+function StepArrow({ label, disabled, onClick, children }: { label: string; disabled?: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
-    <span className="flex items-center gap-1.5" aria-hidden>
-      {CHAPTER_ORDER.map((id, c) =>
-        id === chapter ? (
-          <span key={id} className="relative h-1 w-14 overflow-hidden rounded-full bg-background/20">
-            <span className="absolute inset-y-0 left-0 rounded-full bg-brand transition-[width] duration-300" style={{ width: `${((k + 1) / part.length) * 100}%` }} />
-          </span>
-        ) : (
-          <span key={id} className={cn("h-1 w-4 rounded-full", c < at ? "bg-brand" : "bg-background/20")} />
-        ),
-      )}
+    <button
+      type="button"
+      onClick={onClick}
+      disabled={disabled}
+      aria-label={label}
+      title={label}
+      className="flex size-6 items-center justify-center rounded-md text-background/50 transition-colors outline-none hover:bg-background/10 hover:text-background focus-visible:ring-2 focus-visible:ring-brand/60 disabled:pointer-events-none disabled:opacity-30"
+    >
+      {children}
+    </button>
+  )
+}
+
+/** How far through its part a step is, counting the step itself. */
+const partFilled = (step: TourStep) => {
+  const part = STEPS.filter((s) => s.chapter === step.chapter)
+  return (part.indexOf(step) + 1) / part.length
+}
+
+/** One bar per part, each a way into it. The part being played is the long one, and fills as its steps go by. */
+function PartBars({ chapter, filled, light }: { chapter: ChapterId; filled?: number; /** On a light card rather than the dark step card. */ light?: boolean }) {
+  const at = CHAPTER_ORDER.indexOf(chapter)
+  const before = light ? "bg-foreground/40 group-hover/part:bg-foreground/60" : "bg-brand"
+  const after = light ? "bg-foreground/15 group-hover/part:bg-foreground/35" : "bg-background/20 group-hover/part:bg-background/45"
+  return (
+    <span className="flex items-center" role="group" aria-label="Parts">
+      {CHAPTER_ORDER.map((id, c) => {
+        const part = CHAPTERS[id]
+        const here = id === chapter
+        return (
+          <Tooltip key={id}>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={() => !here && openPart(id)}
+                aria-label={`Part ${part.number}: ${part.label}`}
+                aria-current={here ? "step" : undefined}
+                className={cn("group/part flex h-6 items-center rounded-md px-[2px] outline-none focus-visible:ring-2 focus-visible:ring-brand/60", here && "cursor-default")}
+              >
+                {here && light ? (
+                  <span className="h-1 w-10 rounded-full bg-foreground" />
+                ) : here ? (
+                  <span className="relative h-1 w-10 overflow-hidden rounded-full bg-background/20">
+                    <span className="absolute inset-y-0 left-0 rounded-full bg-brand transition-[width] duration-300" style={{ width: `${(filled ?? 0) * 100}%` }} />
+                  </span>
+                ) : (
+                  <span className={cn("h-1 w-3 rounded-full transition-[height,background-color] group-hover/part:h-1.5", c < at ? before : after)} />
+                )}
+              </button>
+            </TooltipTrigger>
+            <TooltipContent
+              side="top"
+              sideOffset={6}
+              className={cn("z-[70] font-medium", !light && "bg-background text-foreground [&_svg]:bg-background [&_svg]:fill-background")}
+            >
+              <span className="tabular opacity-55">0{part.number}</span>
+              {part.label}
+            </TooltipContent>
+          </Tooltip>
+        )
+      })}
     </span>
   )
 }
@@ -660,14 +866,14 @@ function CardScreen({ item, index }: { item: Exclude<TourItem, TourStep>; index:
   const router = useRouter()
   const exit = () => useTour.getState().exit()
 
-  const start = () => {
+  const start = (chapter?: ChapterId) => {
     useAgentThreads.setState({ threads: {} })
     useUi.setState({ welcomeSeen: { buyer: true, supplier: true, compass: true }, agentOpen: false })
     const baseNow = () => {
       const { counters } = useStore.getState().data
       return { sg: counters.sg, inv: counters.inv, rep: counters.rep, at: new Date().toISOString() }
     }
-    useTour.getState().begin(baseNow())
+    useTour.getState().begin(baseNow(), chapter && startOf(chapter))
     resetting = useStore
       .getState()
       .resetDemo()
@@ -688,6 +894,41 @@ function CardScreen({ item, index }: { item: Exclude<TourItem, TourStep>; index:
     await Promise.all([switching, arrivedAt(chapter.href)])
     useTour.getState().go(index + 1)
   }
+
+  const primary = useRef<() => void>(undefined)
+  useEffect(() => {
+    primary.current = item.kind === "intro" ? () => start() : item.kind === "chapter" ? () => void play(item) : exit
+  })
+  useEffect(() => {
+    const here = item.kind === "chapter" ? item.chapter : undefined
+    const onKey = (e: KeyboardEvent) => {
+      if (item.kind !== "intro" && !e.repeat) {
+        const arrow = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0
+        const part =
+          partKey(e, here) ??
+          (arrow && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey
+            ? here
+              ? partBeside(here, arrow)
+              : arrow < 0
+                ? CHAPTER_ORDER.at(-1)
+                : undefined
+            : undefined)
+        if (part) {
+          e.preventDefault()
+          e.stopPropagation()
+          openPart(part)
+          return
+        }
+      }
+      if (e.key !== "Enter" || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.repeat || e.isComposing) return
+      if (e.target instanceof Element && e.target.closest("[data-tour-layer]")) return
+      e.preventDefault()
+      e.stopPropagation()
+      primary.current?.()
+    }
+    window.addEventListener("keydown", onKey, true)
+    return () => window.removeEventListener("keydown", onKey, true)
+  }, [item])
 
   return (
     <motion.div
@@ -728,7 +969,7 @@ function Glow() {
   )
 }
 
-function IntroCard({ onStart, onClose }: { onStart: () => void; onClose: () => void }) {
+function IntroCard({ onStart, onClose }: { onStart: (chapter?: ChapterId) => void; onClose: () => void }) {
   return (
     <>
       <div className="relative overflow-hidden px-7 pt-7 pb-5">
@@ -737,6 +978,7 @@ function IntroCard({ onStart, onClose }: { onStart: () => void; onClose: () => v
         <h2 id="tour-card-title" className="relative mt-1.5 font-heading text-[28px] leading-[1.15] font-semibold tracking-tight text-balance">
           The program, end to end
         </h2>
+        <p className="relative mt-1 text-[15px] text-muted-foreground">Pick a part, or play all five.</p>
       </div>
       <ol className="mx-7 flex flex-col divide-y divide-border overflow-hidden rounded-xl border border-border">
         {CHAPTER_ORDER.map((id, i) => {
@@ -747,11 +989,20 @@ function IntroCard({ onStart, onClose }: { onStart: () => void; onClose: () => v
               initial={{ opacity: 0, y: 6 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.3, ease: EASE, delay: 0.1 + i * 0.05 }}
-              className="flex items-center gap-3 px-4 py-2.5"
             >
-              <c.icon className="size-[18px] shrink-0 text-muted-foreground" strokeWidth={1.9} />
-              <span className="text-[14px] font-semibold">{c.label}</span>
-              <span className="ml-auto font-mono text-[12px] text-subtle">0{c.number}</span>
+              <button
+                type="button"
+                onClick={() => onStart(id)}
+                data-tour-part={id}
+                className="group flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors outline-none hover:bg-hover focus-visible:bg-hover"
+              >
+                <c.icon className="size-[18px] shrink-0 text-muted-foreground" strokeWidth={1.9} />
+                <span className="text-[14px] font-semibold">{c.label}</span>
+                <span className="ml-auto font-mono text-[12px] text-subtle group-hover:hidden group-focus-visible:hidden">0{c.number}</span>
+                <span className="ml-auto hidden items-center gap-1 text-[12.5px] font-medium group-hover:flex group-focus-visible:flex">
+                  Play <ArrowRight className="size-3.5" />
+                </span>
+              </button>
             </motion.li>
           )
         })}
@@ -766,8 +1017,8 @@ function IntroCard({ onStart, onClose }: { onStart: () => void; onClose: () => v
         <Button variant="ghost" className="h-9 rounded-lg" onClick={onClose}>
           Not now
         </Button>
-        <Button className="h-9 gap-1.5 rounded-lg px-3.5" onClick={onStart} autoFocus>
-          Start <ArrowRight className="size-4" />
+        <Button className="h-9 gap-1.5 rounded-lg px-3.5" onClick={() => onStart()} autoFocus>
+          Play all <ArrowRight className="size-4" />
         </Button>
       </div>
     </>
@@ -782,8 +1033,9 @@ function ChapterCard({ item, onPlay, onExit }: { item: TourChapter; onPlay: () =
     <>
       <div className="relative overflow-hidden px-7 pt-7 pb-5">
         <Glow />
-        <span className="relative text-[12px] font-medium text-muted-foreground">
+        <span className="relative z-10 -my-1 flex items-center justify-between gap-3 text-[12px] font-medium text-muted-foreground">
           Part {meta.number} of {CHAPTER_ORDER.length}
+          <PartBars chapter={item.chapter} light />
         </span>
         <h2 id="tour-card-title" className="relative mt-1.5 font-heading text-[32px] leading-[1.1] font-semibold tracking-[-0.02em] text-balance">
           {item.title}
@@ -822,17 +1074,20 @@ function FinaleCard({ onReplay, onClose }: { onReplay: () => void; onClose: () =
       </div>
       <ul className="mx-7 flex flex-col divide-y divide-border overflow-hidden rounded-xl border border-border">
         {CHAPTER_ORDER.map((id, i) => (
-          <motion.li
-            key={id}
-            initial={{ opacity: 0, x: -6 }}
-            animate={{ opacity: 1, x: 0 }}
-            transition={{ duration: 0.3, ease: EASE, delay: 0.1 + i * 0.05 }}
-            className="flex items-center gap-3 px-4 py-2.5"
-          >
-            <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-brand text-brand-foreground">
-              <Check className="size-3" strokeWidth={3.2} />
-            </span>
-            <span className="text-[14px] font-semibold">{CHAPTERS[id].label}</span>
+          <motion.li key={id} initial={{ opacity: 0, x: -6 }} animate={{ opacity: 1, x: 0 }} transition={{ duration: 0.3, ease: EASE, delay: 0.1 + i * 0.05 }}>
+            <button
+              type="button"
+              onClick={() => openPart(id)}
+              className="group flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors outline-none hover:bg-hover focus-visible:bg-hover"
+            >
+              <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-brand text-brand-foreground">
+                <Check className="size-3" strokeWidth={3.2} />
+              </span>
+              <span className="text-[14px] font-semibold">{CHAPTERS[id].label}</span>
+              <span className="ml-auto hidden items-center gap-1 text-[12.5px] font-medium group-hover:flex group-focus-visible:flex">
+                Play again <ArrowRight className="size-3.5" />
+              </span>
+            </button>
           </motion.li>
         ))}
       </ul>
