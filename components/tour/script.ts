@@ -10,7 +10,8 @@ import { canWork, requirementRows } from "@/lib/compliance"
 import { addDaysISO, formatDay, formatMonth, todayISO } from "@/lib/dates"
 import { fullName, money, plural } from "@/lib/format"
 import { standingOf } from "@/lib/pro-profile"
-import { buyer, location, position } from "@/lib/reference"
+import { templateCsv } from "@/lib/csv"
+import { buyer, location, position, workspace } from "@/lib/reference"
 import { irisCounters } from "@/lib/sourcing"
 import { timesheetChecks } from "@/lib/timesheets"
 import { SAMPLE_UNIT_SHEET } from "@/lib/unit-sheet"
@@ -73,7 +74,7 @@ export interface TourStep {
   success?: (ctx: TourContext) => string
   /** Where to return when the target disappears, like a dialog the player closed. */
   back?: string
-  /** The step that sets this one up, like the question whose answer it acts on. Played for the player when they jump here. */
+  /** The step that sets this one up, like the question whose answer it acts on. Played for the player when they jump here, with whatever it needs in turn. */
   needs?: string
   /** Starts from an empty chat, so the answer it waits for is the one the player asks for. */
   startsChat?: boolean
@@ -322,12 +323,13 @@ async function fillUnit() {
 const EVENT = "rfp-chi-27"
 const event = (ctx: TourContext) => ctx.data.sourcing?.find((e) => e.id === EVENT)
 /** The counters Iris sent during the tour, and how many the agencies have answered. */
-const irisSince = (ctx: TourContext) => {
+/** Every counter Iris sent on the event, whenever it was sent, so a jump back here finds the negotiation already run. */
+const irisSent = (ctx: TourContext) => {
   const ev = event(ctx)
-  return ev ? irisCounters(ev).filter((c) => c.message.at >= ctx.base.at) : []
+  return ev ? irisCounters(ev) : []
 }
-const answered = (ctx: TourContext) => irisSince(ctx).filter((c) => c.outcome !== "waiting").length
-const negotiated = (ctx: TourContext) => irisSince(ctx).length > 0 && answered(ctx) === irisSince(ctx).length
+const answered = (ctx: TourContext) => irisSent(ctx).filter((c) => c.outcome !== "waiting").length
+const negotiated = (ctx: TourContext) => irisSent(ctx).length > 0 && answered(ctx) === irisSent(ctx).length
 const approvedSince = (ctx: TourContext) => Object.values(event(ctx)?.approved ?? {}).filter((at) => at >= ctx.base.at).length
 const approveDialog = () => [...document.querySelectorAll('[role="dialog"]')].find((d) => d.querySelector("h2")?.textContent?.trim() === "Approve bids")
 const approveButton = () => [...(approveDialog()?.querySelectorAll("button") ?? [])].find((b) => /^Approve \d/.test(b.textContent?.trim() ?? ""))
@@ -499,6 +501,22 @@ const parkingHref = (ctx: TourContext) => {
 async function fillParking() {
   await type(inside(EXPENSE_FORM, '[data-tour="expense-amount"]'), PARKING)
   return inside(EXPENSE_FORM, '[data-tour="expense-save"]')
+}
+
+const EXPENSE_FILE = "harbor_expenses.csv"
+const chatReview = () => last('[data-tour="agent-review"]')
+const uploadSave = () => one('[data-tour="upload-save"]')
+const expenseUpload = (ctx: TourContext) => ctx.data.uploads.find((u) => u.type === "expenses" && u.uploadedAt >= ctx.base.at && u.status.startsWith("completed"))
+
+/** Drops Harbor's week of expenses into Agent Chat, built from its own unsubmitted shifts. */
+async function attachExpenses(ctx: TourContext) {
+  const input = last("input[data-agent-file]")
+  if (!(input instanceof HTMLInputElement)) throw STOPPED
+  const files = new DataTransfer()
+  files.items.add(new File([templateCsv("expenses", ctx.data, workspace(HARBOR))], EXPENSE_FILE, { type: "text/csv" }))
+  input.files = files.files
+  input.dispatchEvent(new Event("change", { bubbles: true }))
+  return until(chatReview, 8000)
 }
 
 /** Last night's Harbor bartender billed above the clock, while it's still waiting for approval. */
@@ -879,6 +897,40 @@ export const SCRIPT: TourItem[] = [
     },
   },
   {
+    kind: "step",
+    id: "expense-sheet",
+    chapter: "timesheets",
+    label: "Expenses from a sheet",
+    wsId: HARBOR,
+    path: /^\/timesheets/,
+    href: () => "/timesheets",
+    startsChat: true,
+    title: () => (uploadSave() ? "Matched to every shift" : "Or the whole week, from a sheet"),
+    body: () => (uploadSave() ? "Billed at cost, with the hours." : chatReview() ? undefined : "Drop it in Agent Chat. Iris checks each row."),
+    action: () => {
+      const next = uploadSave() ?? chatReview()
+      if (next) return `Click ${next.textContent?.trim()}`
+      return COMPOSER(CHAT_COMPOSER_ID) ? "Attach Harbor's expense sheet" : "Click Agent Chat"
+    },
+    targets: () => [uploadSave() ?? chatReview() ?? COMPOSER(CHAT_COMPOSER_ID) ?? one(CHAT_OPEN)],
+    clicks: () => uploadSave() ?? chatReview() ?? (COMPOSER(CHAT_COMPOSER_ID) ? null : one(CHAT_OPEN)),
+    fill: { when: () => !!COMPOSER(CHAT_COMPOSER_ID) && !chatReview() && !uploadSave(), run: attachExpenses },
+    placement: "left",
+    anchor: () => uploadSave()?.closest('[role="dialog"]'),
+    done: (ctx) => !!expenseUpload(ctx),
+    success: (ctx) => expenseUpload(ctx)?.summary ?? "Expenses added",
+    skip: async (_, api) => {
+      if (!uploadSave() && !chatReview()) {
+        if (!COMPOSER(CHAT_COMPOSER_ID)) await press(one(CHAT_OPEN))
+        await until(() => COMPOSER(CHAT_COMPOSER_ID))
+        await attachExpenses(api.now())
+      }
+      if (!uploadSave()) await press(await until(chatReview, 8000))
+      await press(await until(uploadSave, 8000))
+      await until(() => expenseUpload(api.now()), 8000)
+    },
+  },
+  {
     kind: "chapter",
     id: "chapter-timesheets",
     chapter: "timesheets",
@@ -1008,7 +1060,7 @@ export const SCRIPT: TourItem[] = [
     inChat: true,
     success: (ctx) => `${plural(hoursApproved(ctx), "timesheet")} approved`,
     back: "approve-ask",
-    needs: "approve-ask",
+    needs: "fix",
     skip: async (_, api) => {
       await press(last('[data-tour="agent-approve-timesheets"]'))
       await until(() => hoursApproved(api.now()) > 0)
@@ -1149,17 +1201,17 @@ export const SCRIPT: TourItem[] = [
     wsId: COMPASS,
     path: new RegExp(`^/procurement/${EVENT}`),
     href: () => `/procurement/${EVENT}`,
-    title: (ctx) => (irisSince(ctx).length ? "Answers take a day or two" : "Every bid above the market, countered at once"),
-    body: (ctx) => (irisSince(ctx).length ? "Sped up here so you can watch." : undefined),
-    action: (ctx) => (irisSince(ctx).length ? "Watch the answers come in" : `Click ${one('[data-tour="negotiate"]')?.textContent?.trim() || "Send counters"}`),
+    title: (ctx) => (irisSent(ctx).length ? "Answers take a day or two" : "Every bid above the market, countered at once"),
+    body: (ctx) => (irisSent(ctx).length ? "Sped up here so you can watch." : undefined),
+    action: (ctx) => (irisSent(ctx).length ? "Watch the answers come in" : `Click ${one('[data-tour="negotiate"]')?.textContent?.trim() || "Send counters"}`),
     targets: () => [one('[data-tour="iris-negotiate"]')],
     clicks: () => one('[data-tour="negotiate"]'),
     placement: "left",
-    status: (ctx) => (irisSince(ctx).length && !negotiated(ctx) ? `${answered(ctx)} of ${irisSince(ctx).length} answered` : undefined),
+    status: (ctx) => (irisSent(ctx).length && !negotiated(ctx) ? `${answered(ctx)} of ${irisSent(ctx).length} answered` : undefined),
     done: negotiated,
     success: () => "Every agency answered",
     skip: async (_, api) => {
-      if (!irisSince(api.now()).length) await press(one('[data-tour="negotiate"]'))
+      if (!irisSent(api.now()).length) await press(one('[data-tour="negotiate"]'))
       await until(() => negotiated(api.now()), 30000)
     },
   },
@@ -1167,6 +1219,7 @@ export const SCRIPT: TourItem[] = [
     kind: "step",
     id: "approve",
     chapter: "procurement",
+    needs: "negotiate",
     label: "Approve the best bids",
     wsId: COMPASS,
     path: new RegExp(`^/procurement/${EVENT}`),
