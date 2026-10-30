@@ -1,6 +1,6 @@
 import { minutesOf, paidHours, spanMinutes, weekEndISO, weekStartISO } from "@/lib/dates"
 import { round2 } from "@/lib/format"
-import type { BilledTimes, ClockRecord, RoleMove, Timesheet, TimesheetAction, TimesheetChange, TimesheetStatus } from "@/lib/types"
+import type { BilledTimes, ClockRecord, ExpenseKind, RoleMove, Timesheet, TimesheetAction, TimesheetChange, TimesheetStatus } from "@/lib/types"
 
 /**
  * Timesheet rules shared by the server and the browser: paid hours, the four-hour minimum, overtime, and the checks
@@ -43,7 +43,13 @@ export const scheduledHours = (t: Pick<Timesheet, "scheduledStart" | "scheduledE
 export const laborAmount = (t: Pick<Timesheet, "hours" | "otHours" | "billRate">) =>
   round2((t.hours - t.otHours) * t.billRate + t.otHours * t.billRate * OVERTIME_RATE)
 
-export const timesheetAmount = (t: Pick<Timesheet, "hours" | "otHours" | "billRate" | "tips">) => round2(laborAmount(t) + t.tips)
+export const expensesOf = (t: Pick<Timesheet, "expenses">) => round2((t.expenses ?? []).reduce((s, e) => s + e.amount, 0))
+
+export const EXPENSE_LABEL: Record<ExpenseKind, string> = { parking: "Parking", background_check: "Background check", other: "Other" }
+
+export const EXPENSE_MAX = 500
+
+export const timesheetAmount = (t: Pick<Timesheet, "hours" | "otHours" | "billRate" | "tips" | "expenses">) => round2(laborAmount(t) + t.tips + expensesOf(t))
 
 /** Billed hours past what Iris's own clock supports. Under a quarter hour is rounding, not a finding. */
 export function hoursAboveClock(t: Pick<Timesheet, "hours" | "clock" | "sentHome" | "status">) {
@@ -54,16 +60,18 @@ export function hoursAboveClock(t: Pick<Timesheet, "hours" | "clock" | "sentHome
 }
 
 /** A draft billed exactly as Iris's clock shows, with nothing for the agency to fix: it can go for approval as it is. */
-export const matchesClock = (t: Timesheet, others: Timesheet[] = []) =>
+/** Flags the clock agrees with. They're the buyer's call at approval, not a reason for the agency to hold the draft. */
+const BUYER_CHECKS: string[] = ["over_schedule", "no_break"]
+
+/** A draft the agency can send as is: both punches billed, the same as Iris's clock wherever it has one, nothing to fix. */
+export const readyToSubmit = (t: Timesheet, others: Timesheet[] = []) =>
   t.status === "draft" &&
   !!t.clockIn &&
   !!t.clockOut &&
-  !!t.clock?.in &&
-  !!t.clock.out &&
-  t.clockIn === t.clock.in &&
-  t.clockOut === t.clock.out &&
-  t.breakMins === t.clock.breakMins &&
-  timesheetChecks(t, others).length === 0
+  (!t.clock?.in || t.clockIn === t.clock.in) &&
+  (!t.clock?.out || t.clockOut === t.clock.out) &&
+  (!t.clock || t.breakMins === t.clock.breakMins) &&
+  timesheetChecks(t, others).every((c) => BUYER_CHECKS.includes(c.id))
 
 /** The agency has to act: complete and submit a draft, or fix a rejected one. */
 export const withAgency = (t: Timesheet) => t.status === "draft" || t.status === "rejected"

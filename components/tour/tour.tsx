@@ -58,6 +58,7 @@ type View =
   | { mode: "lost" }
   | { mode: "away" }
   | { mode: "paused" }
+  | { mode: "preparing" }
 
 function contextNow(): TourContext {
   const { workspaceId, data } = useStore.getState()
@@ -236,7 +237,7 @@ function openPart(chapter: ChapterId) {
 
 const partBeside = (chapter: ChapterId, by: -1 | 1): ChapterId | undefined => CHAPTER_ORDER[CHAPTER_ORDER.indexOf(chapter) + by]
 
-/** 1 to 5 pick that part, and Shift with an arrow the part before or after `chapter`. */
+/** A part's number picks it, and Shift with an arrow the part before or after `chapter`. */
 const partKey = (e: KeyboardEvent, chapter?: ChapterId): ChapterId | undefined => {
   if (e.metaKey || e.ctrlKey || e.altKey || e.isComposing || ownsArrows(e.target)) return undefined
   const n = Number(e.key)
@@ -245,7 +246,19 @@ const partKey = (e: KeyboardEvent, chapter?: ChapterId): ChapterId | undefined =
   return partBeside(chapter, e.key === "ArrowLeft" ? -1 : 1)
 }
 
-/** Moves the tour to any step, back or ahead. Whatever is open closes, and the page and side follow. */
+const baseNow = () => {
+  const { counters } = useStore.getState().data
+  return { sg: counters.sg, inv: counters.inv, rep: counters.rep, at: new Date().toISOString() }
+}
+
+/** The step Iris is still setting up after a jump, by playing the step it needs. */
+let preparing: string | undefined
+
+/**
+ * Moves the tour to any step, back or ahead. Whatever is open closes, the page and side follow, and the step judges
+ * only what's done from here on. A step that acts on an earlier one, like a draft the question before it asked for,
+ * gets that played for the player first.
+ */
 async function jumpTo(index: number, push: (href: string) => void) {
   const item = SCRIPT[index]
   if (!item) return
@@ -256,7 +269,27 @@ async function jumpTo(index: number, push: (href: string) => void) {
   const href = item.href(contextNow())
   push(href)
   await Promise.all([switching, arrivedAt(href)])
+  if (item.startsChat) useAgentThreads.getState().clear(item.wsId)
+  useTour.getState().rebase(baseNow())
+  const need = item.needs ? STEPS.find((s) => s.id === item.needs) : undefined
+  const setUp = need && !need.done?.(contextNow()) ? need : undefined
+  if (setUp?.startsChat) useAgentThreads.getState().clear(item.wsId)
+  preparing = setUp ? item.id : undefined
   useTour.getState().go(index)
+  if (!setUp) {
+    if (item.inChat) useUi.getState().setAgentOpen(true)
+    return
+  }
+  const at = useTour.getState().enteredAt
+  // The step being left stops Iris as it unmounts; start once it has.
+  await new Promise((resolve) => window.setTimeout(resolve, 120))
+  try {
+    await setUp.skip(contextNow(), { push, remember: (patch) => useTour.getState().remember(patch), now: contextNow })
+  } catch (error) {
+    if (!pilotStopped(error)) throw error
+  } finally {
+    if (useTour.getState().enteredAt === at) preparing = undefined
+  }
 }
 
 /** Enter belongs to a text box with something in it, which sends or breaks the line, and to widgets that pick with it. Otherwise it's the tour's. */
@@ -297,6 +330,7 @@ function StepScreen({ step }: { step: TourStep }) {
       const t = performance.now()
       ranAt = t
       if (finished) return
+      if (preparing === step.id) return update({ mode: "preparing" })
       const ctx = contextNow()
       if (t - checkedAt > 120) {
         checkedAt = t
@@ -366,7 +400,7 @@ function StepScreen({ step }: { step: TourStep }) {
   const ready = view.view.mode === "ready" ? view.view : undefined
   const party = celebrate?.step === step.id && celebrate.at === enteredAt ? celebrate : undefined
   const done = party?.message
-  const showCard = mode === "ready" || mode === "lost" || !!party
+  const showCard = mode === "ready" || mode === "lost" || mode === "preparing" || !!party
   const anchor = mode === "ready" ? ready?.boxes[0] : undefined
   const pos = place(mode === "ready" ? (ready?.anchor ?? anchor) : undefined, cardSize, step.placement, vp.w, vp.h, anchor)
 
@@ -601,6 +635,7 @@ function StepCard({
   const body = text(step.body, ctx)
   const status = step.status?.(ctx)
   const lost = mode === "lost"
+  const preparing = mode === "preparing"
   const [parts, setParts] = useState(false)
   const played = useTour((s) => s.done)
 
@@ -636,58 +671,16 @@ function StepCard({
 
       {/* Swapped at once rather than after an exit: a page mid-navigation can hold an exit open and leave the old step on screen. */}
         {parts ? (
-          <ul className="flex flex-col px-2 pt-2" aria-label="Parts">
-            {CHAPTER_ORDER.map((id) => {
-              const c = CHAPTERS[id]
-              const current = id === step.chapter
-              return (
-                <li key={id}>
-                  <button
-                    type="button"
-                    onClick={() => openPart(id)}
-                    className={cn(
-                      "flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-[13.5px] font-medium transition-colors outline-none hover:bg-background/10 focus-visible:bg-background/10",
-                      current ? "text-background" : "text-background/70",
-                    )}
-                  >
-                    <c.icon className="size-3.5 shrink-0 text-background/50" strokeWidth={2.2} />
-                    {c.label}
-                    {current && <span className="ml-auto text-[11.5px] text-background/45">Restart</span>}
-                  </button>
-                  {current && (
-                    <ol className="mb-1 ml-[15px] flex flex-col border-l border-background/15 pl-1.5" aria-label="Steps">
-                      {STEPS.filter((s) => s.chapter === id).map((s) => {
-                        const here = s.id === step.id
-                        return (
-                          <li key={s.id}>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setParts(false)
-                                if (!here) onJump(indexOf(s.id))
-                              }}
-                              aria-current={here ? "step" : undefined}
-                              className={cn(
-                                "flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-[12.5px] transition-colors outline-none hover:bg-background/10 focus-visible:bg-background/10",
-                                here ? "bg-background/10 font-semibold text-background" : "text-background/60",
-                              )}
-                            >
-                              {played.includes(s.id) ? (
-                                <Check className="size-3 shrink-0 text-brand dark:text-brand-foreground" strokeWidth={3} />
-                              ) : (
-                                <span className={cn("mx-[3px] size-1.5 shrink-0 rounded-full", here ? "bg-brand" : "bg-background/30")} />
-                              )}
-                              {s.label}
-                            </button>
-                          </li>
-                        )
-                      })}
-                    </ol>
-                  )}
-                </li>
-              )
-            })}
-          </ul>
+          <PartList
+            dark
+            initial={step.chapter}
+            here={step.id}
+            played={played}
+            onStep={(s) => {
+              setParts(false)
+              if (s.id !== step.id) onJump(indexOf(s.id))
+            }}
+          />
         ) : done ? (
           <motion.div
             key="done"
@@ -720,10 +713,10 @@ function StepCard({
                 {status}
               </p>
             )}
-            {filling ? (
+            {filling || preparing ? (
               <p className="flex items-center gap-2 px-4 pt-3 text-[12.5px] font-medium text-brand dark:text-brand-foreground">
                 <WandSparkles className="size-3.5 shrink-0 animate-pulse" />
-                Iris is filling it in
+                {preparing ? "Iris is setting it up" : "Iris is filling it in"}
               </p>
             ) : (
               !lost &&
@@ -742,13 +735,13 @@ function StepCard({
           <StepArrow label="Previous step" disabled={!canBack} onClick={onBack}>
             <ChevronLeft className="size-4" />
           </StepArrow>
-          <PartBars chapter={step.chapter} filled={partFilled(step)} />
+          <PartBars chapter={step.chapter} stepId={step.id} onStep={(s) => s.id !== step.id && onJump(indexOf(s.id))} />
           <StepArrow label={done ? "Next" : "Skip to the next step"} onClick={onAhead}>
             <ChevronRight className="size-4" />
           </StepArrow>
         </span>
         <span className="ml-auto flex items-center gap-1">
-          {flying ? null : done || (!action && !step.example) ? (
+          {flying || preparing ? null : done || (!action && !step.example) ? (
             <CardButton onClick={onNext}>
               Next <ArrowRight className="size-3.5" />
             </CardButton>
@@ -783,7 +776,7 @@ function CardButton({ onClick, pilot, children }: { onClick: () => void; /** Iri
       type="button"
       onClick={onClick}
       data-tour-do={pilot ? "" : undefined}
-      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-brand px-3 text-[13px] font-semibold text-brand-foreground transition-transform outline-none hover:-translate-y-px focus-visible:ring-2 focus-visible:ring-brand/60 active:translate-y-0"
+      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-brand px-3 text-[13px] whitespace-nowrap font-semibold text-brand-foreground transition-transform outline-none hover:-translate-y-px focus-visible:ring-2 focus-visible:ring-brand/60 active:translate-y-0"
     >
       {children}
     </button>
@@ -805,48 +798,88 @@ function StepArrow({ label, disabled, onClick, children }: { label: string; disa
   )
 }
 
-/** How far through its part a step is, counting the step itself. */
-const partFilled = (step: TourStep) => {
-  const part = STEPS.filter((s) => s.chapter === step.chapter)
-  return (part.indexOf(step) + 1) / part.length
-}
+/** How wide each step's segment is in the part being played, so a part's bar stays about the same length however many steps it has. */
+const segmentWidth = (steps: number) => (steps === 1 ? 40 : Math.max(8, Math.round((40 - 2 * (steps - 1)) / steps)))
 
-/** One bar per part, each a way into it. The part being played is the long one, and fills as its steps go by. */
-function PartBars({ chapter, filled, light }: { chapter: ChapterId; filled?: number; /** On a light card rather than the dark step card. */ light?: boolean }) {
+/**
+ * One bar per part, each a way into it. The part being played is split into its steps, each a way to that step, and
+ * fills as they go by.
+ */
+function PartBars({
+  chapter,
+  stepId,
+  light,
+  onStep,
+}: {
+  chapter: ChapterId
+  stepId?: string
+  /** On a light card rather than the dark step card. */
+  light?: boolean
+  onStep: (step: TourStep) => void
+}) {
   const at = CHAPTER_ORDER.indexOf(chapter)
   const before = light ? "bg-foreground/40 group-hover/part:bg-foreground/60" : "bg-brand"
   const after = light ? "bg-foreground/15 group-hover/part:bg-foreground/35" : "bg-background/20 group-hover/part:bg-background/45"
+  const tip = cn("z-[70] font-medium", !light && "bg-background text-foreground [&_svg]:bg-background [&_svg]:fill-background")
   return (
     <span className="flex items-center" role="group" aria-label="Parts">
       {CHAPTER_ORDER.map((id, c) => {
         const part = CHAPTERS[id]
-        const here = id === chapter
+        if (id === chapter) {
+          const steps = STEPS.filter((x) => x.chapter === id)
+          const current = steps.findIndex((x) => x.id === stepId)
+          const width = segmentWidth(steps.length)
+          return (
+            <span key={id} className="flex items-center px-[3px]" role="group" aria-label={`Part ${part.number}: ${part.label}`}>
+              {steps.map((x, i) => (
+                <Tooltip key={x.id}>
+                  <TooltipTrigger asChild>
+                    <button
+                      type="button"
+                      onClick={() => onStep(x)}
+                      aria-label={`Step ${i + 1} of ${steps.length}: ${x.label}`}
+                      aria-current={i === current ? "step" : undefined}
+                      data-tour-step-bar={x.id}
+                      className={cn("group/step flex h-6 items-center rounded-md px-px outline-none focus-visible:ring-2 focus-visible:ring-brand/60", i === current && "cursor-default")}
+                    >
+                      <span
+                        style={{ width }}
+                        className={cn(
+                          "rounded-full transition-[height,background-color] duration-150",
+                          i === current ? "h-1.5" : "h-1 group-hover/step:h-1.5",
+                          light
+                            ? "bg-foreground/80 group-hover/step:bg-foreground"
+                            : i <= current
+                              ? "bg-brand"
+                              : "bg-background/25 group-hover/step:bg-background/55",
+                        )}
+                      />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="top" sideOffset={6} className={tip}>
+                    <span className="tabular opacity-55">
+                      {i + 1}/{steps.length}
+                    </span>
+                    {x.label}
+                  </TooltipContent>
+                </Tooltip>
+              ))}
+            </span>
+          )
+        }
         return (
           <Tooltip key={id}>
             <TooltipTrigger asChild>
               <button
                 type="button"
-                onClick={() => !here && openPart(id)}
+                onClick={() => openPart(id)}
                 aria-label={`Part ${part.number}: ${part.label}`}
-                aria-current={here ? "step" : undefined}
-                className={cn("group/part flex h-6 items-center rounded-md px-[2px] outline-none focus-visible:ring-2 focus-visible:ring-brand/60", here && "cursor-default")}
+                className="group/part flex h-6 items-center rounded-md px-[2px] outline-none focus-visible:ring-2 focus-visible:ring-brand/60"
               >
-                {here && light ? (
-                  <span className="h-1 w-10 rounded-full bg-foreground" />
-                ) : here ? (
-                  <span className="relative h-1 w-10 overflow-hidden rounded-full bg-background/20">
-                    <span className="absolute inset-y-0 left-0 rounded-full bg-brand transition-[width] duration-300" style={{ width: `${(filled ?? 0) * 100}%` }} />
-                  </span>
-                ) : (
-                  <span className={cn("h-1 w-3 rounded-full transition-[height,background-color] group-hover/part:h-1.5", c < at ? before : after)} />
-                )}
+                <span className={cn("h-1 w-2 rounded-full transition-[height,background-color] group-hover/part:h-1.5", c < at ? before : after)} />
               </button>
             </TooltipTrigger>
-            <TooltipContent
-              side="top"
-              sideOffset={6}
-              className={cn("z-[70] font-medium", !light && "bg-background text-foreground [&_svg]:bg-background [&_svg]:fill-background")}
-            >
+            <TooltipContent side="top" sideOffset={6} className={tip}>
               <span className="tabular opacity-55">0{part.number}</span>
               {part.label}
             </TooltipContent>
@@ -866,14 +899,13 @@ function CardScreen({ item, index }: { item: Exclude<TourItem, TourStep>; index:
   const router = useRouter()
   const exit = () => useTour.getState().exit()
 
-  const start = (chapter?: ChapterId) => {
+  const [starting, setStarting] = useState<string>()
+
+  /** Resets the demo and opens the tour at `at`, or at the first part. */
+  const start = (at?: number) => {
     useAgentThreads.setState({ threads: {} })
     useUi.setState({ welcomeSeen: { buyer: true, supplier: true, compass: true }, agentOpen: false })
-    const baseNow = () => {
-      const { counters } = useStore.getState().data
-      return { sg: counters.sg, inv: counters.inv, rep: counters.rep, at: new Date().toISOString() }
-    }
-    useTour.getState().begin(baseNow(), chapter && startOf(chapter))
+    useTour.getState().begin(baseNow(), at)
     resetting = useStore
       .getState()
       .resetDemo()
@@ -881,6 +913,15 @@ function CardScreen({ item, index }: { item: Exclude<TourItem, TourStep>; index:
       .finally(() => {
         resetting = undefined
       })
+  }
+
+  /** Starts at a step. The first step of a part starts at its card, which sets the side. */
+  const startAt = async (step: TourStep) => {
+    if (STEPS.find((s) => s.chapter === step.chapter) === step) return start(startOf(step.chapter))
+    setStarting(step.id)
+    start(index)
+    await resetting
+    await jumpTo(indexOf(step.id), router.push)
   }
 
   const play = async (chapter: TourChapter) => {
@@ -895,10 +936,21 @@ function CardScreen({ item, index }: { item: Exclude<TourItem, TourStep>; index:
     useTour.getState().go(index + 1)
   }
 
+  /** From a part's card to one of its steps. The first is the card's own Continue. */
+  const toStep = async (step: TourStep) => {
+    if (item.kind !== "chapter") return
+    if (STEPS.find((s) => s.chapter === step.chapter) === step) return play(item)
+    await resetting
+    await jumpTo(indexOf(step.id), router.push)
+  }
+
   const primary = useRef<() => void>(undefined)
   useEffect(() => {
     primary.current = item.kind === "intro" ? () => start() : item.kind === "chapter" ? () => void play(item) : exit
   })
+  useEffect(() => {
+    useUi.getState().setAgentOpen(false)
+  }, [item.id])
   useEffect(() => {
     const here = item.kind === "chapter" ? item.chapter : undefined
     const onKey = (e: KeyboardEvent) => {
@@ -952,8 +1004,8 @@ function CardScreen({ item, index }: { item: Exclude<TourItem, TourStep>; index:
         exit={{ opacity: 0, y: -6, scale: 0.98, transition: { duration: 0.12 } }}
         transition={{ duration: 0.28, ease: EASE }}
       >
-        {item.kind === "intro" && <IntroCard onStart={start} onClose={exit} />}
-        {item.kind === "chapter" && <ChapterCard item={item} onPlay={() => play(item)} onExit={exit} />}
+        {item.kind === "intro" && <IntroCard onStart={() => start()} onStartAt={(step) => void startAt(step)} starting={starting} onClose={exit} />}
+        {item.kind === "chapter" && <ChapterCard item={item} onPlay={() => play(item)} onExit={exit} onStep={(step) => void toStep(step)} />}
         {item.kind === "finale" && <FinaleCard onReplay={() => useTour.getState().open()} onClose={exit} />}
       </motion.div>
     </motion.div>
@@ -969,55 +1021,23 @@ function Glow() {
   )
 }
 
-function IntroCard({ onStart, onClose }: { onStart: (chapter?: ChapterId) => void; onClose: () => void }) {
+function IntroCard({ onStart, onStartAt, starting, onClose }: { onStart: () => void; onStartAt: (step: TourStep) => void; starting?: string; onClose: () => void }) {
   return (
     <>
       <div className="relative overflow-hidden px-7 pt-7 pb-5">
         <Glow />
-        <span className="relative text-[12px] font-medium text-muted-foreground">Guided demo</span>
-        <h2 id="tour-card-title" className="relative mt-1.5 font-heading text-[28px] leading-[1.15] font-semibold tracking-tight text-balance">
-          The program, end to end
+        <h2 id="tour-card-title" className="relative font-heading text-[28px] leading-[1.15] font-semibold tracking-tight">
+          Guided demo
         </h2>
-        <p className="relative mt-1 text-[15px] text-muted-foreground">Pick a part, or play all five.</p>
       </div>
-      <ol className="mx-7 flex flex-col divide-y divide-border overflow-hidden rounded-xl border border-border">
-        {CHAPTER_ORDER.map((id, i) => {
-          const c = CHAPTERS[id]
-          return (
-            <motion.li
-              key={id}
-              initial={{ opacity: 0, y: 6 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.3, ease: EASE, delay: 0.1 + i * 0.05 }}
-            >
-              <button
-                type="button"
-                onClick={() => onStart(id)}
-                data-tour-part={id}
-                className="group flex w-full items-center gap-3 px-4 py-2.5 text-left transition-colors outline-none hover:bg-hover focus-visible:bg-hover"
-              >
-                <c.icon className="size-[18px] shrink-0 text-muted-foreground" strokeWidth={1.9} />
-                <span className="text-[14px] font-semibold">{c.label}</span>
-                <span className="ml-auto font-mono text-[12px] text-subtle group-hover:hidden group-focus-visible:hidden">0{c.number}</span>
-                <span className="ml-auto hidden items-center gap-1 text-[12.5px] font-medium group-hover:flex group-focus-visible:flex">
-                  Play <ArrowRight className="size-3.5" />
-                </span>
-              </button>
-            </motion.li>
-          )
-        })}
-      </ol>
-      <div className="mx-7 mt-4 flex flex-wrap items-center gap-1.5 text-[13px] text-muted-foreground">
-        You play each side:
-        <SideBadge kind="buyer" size="sm" />
-        <SideBadge kind="supplier" size="sm" />
-        <SideBadge kind="compass" size="sm" />
+      <div className="mx-7">
+        <PartList busy={starting} onStep={onStartAt} />
       </div>
       <div className="flex items-center justify-end gap-2 px-7 pt-5 pb-6">
         <Button variant="ghost" className="h-9 rounded-lg" onClick={onClose}>
           Not now
         </Button>
-        <Button className="h-9 gap-1.5 rounded-lg px-3.5" onClick={() => onStart()} autoFocus>
+        <Button className="h-9 gap-1.5 rounded-lg px-3.5" onClick={onStart} autoFocus>
           Play all <ArrowRight className="size-4" />
         </Button>
       </div>
@@ -1025,7 +1045,91 @@ function IntroCard({ onStart, onClose }: { onStart: (chapter?: ChapterId) => voi
   )
 }
 
-function ChapterCard({ item, onPlay, onExit }: { item: TourChapter; onPlay: () => void; onExit: () => void }) {
+/** The parts, each opening onto its steps. Any step starts the tour there. */
+function PartList({
+  dark,
+  initial,
+  here,
+  played = [],
+  busy,
+  onStep,
+}: {
+  /** On the dark step card rather than the light start card. */
+  dark?: boolean
+  initial?: ChapterId
+  here?: string
+  played?: string[]
+  busy?: string
+  onStep: (step: TourStep) => void
+}) {
+  const [open, setOpen] = useState<ChapterId | undefined>(initial)
+  return (
+    <ul className={cn("flex flex-col", dark ? "px-2 pt-2" : "divide-y divide-border overflow-hidden rounded-xl border border-border")} aria-label="Parts">
+      {CHAPTER_ORDER.map((id) => {
+        const c = CHAPTERS[id]
+        const expanded = open === id
+        return (
+          <li key={id}>
+            <button
+              type="button"
+              onClick={() => setOpen(expanded ? undefined : id)}
+              aria-expanded={expanded}
+              data-tour-part={id}
+              className={cn(
+                "flex w-full items-center text-left font-medium transition-colors outline-none",
+                dark
+                  ? cn("gap-2.5 rounded-lg px-2 py-1.5 text-[13.5px] hover:bg-background/10 focus-visible:bg-background/10", expanded ? "text-background" : "text-background/70")
+                  : "gap-3 px-4 py-2.5 text-[14px] font-semibold hover:bg-hover focus-visible:bg-hover",
+              )}
+            >
+              <c.icon className={cn("shrink-0", dark ? "size-3.5 text-background/50" : "size-[18px] text-muted-foreground")} strokeWidth={dark ? 2.2 : 1.9} />
+              {c.label}
+              <ChevronDown className={cn("ml-auto size-3.5 shrink-0 transition-transform", dark ? "text-background/45" : "text-subtle", expanded && "rotate-180")} />
+            </button>
+            {expanded && (
+              <ol className={cn("flex flex-col", dark ? "mb-1 ml-[15px] border-l border-background/15 pl-1.5" : "pb-2 pl-[42px] pr-2")} aria-label="Steps">
+                {STEPS.filter((s) => s.chapter === id).map((s) => {
+                  const current = s.id === here
+                  return (
+                    <li key={s.id}>
+                      <button
+                        type="button"
+                        onClick={() => onStep(s)}
+                        disabled={!!busy}
+                        aria-current={current ? "step" : undefined}
+                        data-tour-jump={s.id}
+                        className={cn(
+                          "group flex w-full items-center gap-2 rounded-md text-left transition-colors outline-none",
+                          dark
+                            ? cn("px-2 py-1 text-[12.5px] hover:bg-background/10 focus-visible:bg-background/10", current ? "bg-background/10 font-semibold text-background" : "text-background/60")
+                            : "px-2 py-1.5 text-[13.5px] text-muted-foreground hover:bg-hover hover:text-foreground focus-visible:bg-hover disabled:opacity-60",
+                        )}
+                      >
+                        {dark && played.includes(s.id) ? (
+                          <Check className="size-3 shrink-0 text-brand dark:text-brand-foreground" strokeWidth={3} />
+                        ) : (
+                          <span className={cn("mx-[3px] size-1.5 shrink-0 rounded-full", current ? "bg-brand" : dark ? "bg-background/30" : "bg-foreground/20")} />
+                        )}
+                        {s.label}
+                        {!dark && (
+                          <span className={cn("ml-auto items-center gap-1 text-[12.5px] font-medium text-foreground", busy === s.id ? "flex" : "hidden group-hover:flex group-focus-visible:flex")}>
+                            {busy === s.id ? "Starting" : "Play"} <ArrowRight className="size-3.5" />
+                          </span>
+                        )}
+                      </button>
+                    </li>
+                  )
+                })}
+              </ol>
+            )}
+          </li>
+        )
+      })}
+    </ul>
+  )
+}
+
+function ChapterCard({ item, onPlay, onExit, onStep }: { item: TourChapter; onPlay: () => void; onExit: () => void; onStep: (step: TourStep) => void }) {
   const meta = CHAPTERS[item.chapter]
   const ws = workspace(item.wsId)
   const side = SIDES[ws.kind]
@@ -1035,7 +1139,7 @@ function ChapterCard({ item, onPlay, onExit }: { item: TourChapter; onPlay: () =
         <Glow />
         <span className="relative z-10 -my-1 flex items-center justify-between gap-3 text-[12px] font-medium text-muted-foreground">
           Part {meta.number} of {CHAPTER_ORDER.length}
-          <PartBars chapter={item.chapter} light />
+          <PartBars chapter={item.chapter} light onStep={onStep} />
         </span>
         <h2 id="tour-card-title" className="relative mt-1.5 font-heading text-[32px] leading-[1.1] font-semibold tracking-[-0.02em] text-balance">
           {item.title}
@@ -1068,7 +1172,7 @@ function FinaleCard({ onReplay, onClose }: { onReplay: () => void; onClose: () =
         <Glow />
         <span className="relative text-[12px] font-medium text-muted-foreground">Guided demo</span>
         <h2 id="tour-card-title" className="relative mt-1.5 font-heading text-[28px] leading-tight font-semibold tracking-tight">
-          All five done
+          That&apos;s the program
         </h2>
         <p className="relative mt-1 text-[15px] text-pretty text-muted-foreground">Everything you did is still there to explore.</p>
       </div>

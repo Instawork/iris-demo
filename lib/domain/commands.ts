@@ -27,12 +27,13 @@ import {
   position,
   requirementLabel,
   supplier,
+  syncDirectory,
 } from "@/lib/reference"
 import { rateChanges } from "@/lib/rate-log"
 import { cleanSpec } from "@/lib/reports"
-import { CATEGORY, activeCard, bidLine, buildLines, fiscalYear, latestBid, nextNumber, openCounters, responded } from "@/lib/sourcing"
+import { CATEGORY, IRIS, activeCard, bidLine, buildLines, counterPlan, fiscalYear, latestBid, nextNumber, openCounters, responded } from "@/lib/sourcing"
 import { generateDemoData, importedRoster } from "@/lib/seed"
-import { billedOf, canEditBilled, change, duringShift, hoursFor, matchesClock, overtimeKey, partAt, splitForMove, timesheetChecks, withAgency, withOvertime } from "@/lib/timesheets"
+import { EXPENSE_LABEL, EXPENSE_MAX, billedOf, canEditBilled, change, duringShift, hoursFor, overtimeKey, partAt, splitForMove, timesheetChecks, withAgency, withOvertime } from "@/lib/timesheets"
 import { checkDocument, expiryFor } from "@/lib/verification"
 import type {
   ApprovalRequest,
@@ -40,6 +41,8 @@ import type {
   ComplianceItem,
   DemoData,
   Department,
+  Expense,
+  ExpenseKind,
   Integration,
   InvoiceGroup,
   Location,
@@ -839,6 +842,41 @@ const removed = (t: Timesheet, ctx: CommandContext, reason: string): Timesheet =
   history: [...t.history, change(ctx.now, actorName(ctx), "removed", { reason })],
 })
 
+const EXPENSE_KINDS = Object.keys(EXPENSE_LABEL) as ExpenseKind[]
+
+/** The agency bills a cost it paid for the shift. It goes for approval with the hours, so only drafts and sent-back timesheets take one. */
+function addExpense(data: DemoData, ctx: CommandContext, input: { timesheetId: string; kind: ExpenseKind; amount: number; note?: string }): Outcome<string> {
+  const t = timesheetOf(data, input?.timesheetId)
+  if (!isSupplier(ctx.ws, t.supplierId)) forbid("Only the agency bills expenses.")
+  if (!canEditBilled(t)) fail("Withdraw it first. Expenses go for approval with the hours.")
+  const kind = EXPENSE_KINDS.includes(input.kind) ? input.kind : fail("Pick parking, background check or other.")
+  const amount = round2(num(input.amount, "The amount", 0.01, EXPENSE_MAX))
+  const note = optStr(input.note, 200)
+  if (kind === "other" && !note) fail("Say what the expense was for.")
+  const prior = t.expenses ?? []
+  const id = `${t.id}-e${Math.max(0, ...prior.map((e) => Number(e.id.slice(e.id.lastIndexOf("-e") + 2)) || 0)) + 1}`
+  const expense: Expense = { id, kind, amount, ...(note ? { note } : {}), at: ctx.now, by: actorName(ctx) }
+  const next: Timesheet = {
+    ...t,
+    expenses: [...prior, expense],
+    history: [...t.history, change(ctx.now, actorName(ctx), "edited", { note: `Added ${EXPENSE_LABEL[kind].toLowerCase()}, ${money(amount)}` })],
+  }
+  return done(data, id, { timesheets: replaceSheets(data, [next]) })
+}
+
+function removeExpense(data: DemoData, ctx: CommandContext, input: { timesheetId: string; expenseId: string }): Outcome<null> {
+  const t = timesheetOf(data, input?.timesheetId)
+  if (!isSupplier(ctx.ws, t.supplierId)) forbid("Only the agency bills expenses.")
+  if (!canEditBilled(t)) fail("Withdraw it first. Expenses go for approval with the hours.")
+  const e = need(t.expenses?.find((x) => x.id === input.expenseId), "That expense isn't on this timesheet.")
+  const next: Timesheet = {
+    ...t,
+    expenses: t.expenses!.filter((x) => x.id !== e.id),
+    history: [...t.history, change(ctx.now, actorName(ctx), "edited", { note: `Removed ${EXPENSE_LABEL[e.kind].toLowerCase()}, ${money(e.amount)}` })],
+  }
+  return done(data, null, { timesheets: replaceSheets(data, [next]) })
+}
+
 function setTips(data: DemoData, ctx: CommandContext, input: { entries: { timesheetId: string; tips: number }[] }): Outcome<null> {
   const entries = Array.isArray(input?.entries) ? input.entries.slice(0, 2000) : fail("Tips are required")
   const map = new Map(entries.map((e) => [e.timesheetId, round2(Math.max(0, Number(e.tips) || 0))]))
@@ -1235,6 +1273,38 @@ function counterBid(data: DemoData, ctx: CommandContext, input: { eventId: strin
   }
 }
 
+/** Iris counters every bid above the market in one go, at the asks it planned. Each agency answers on its own. */
+function negotiateBids(data: DemoData, ctx: CommandContext, input: { eventId: string }): Outcome<number> {
+  if (!isCompass(ctx.ws)) forbid("Only Compass negotiates bids.")
+  const ev = sourcingEvent(data, input?.eventId)
+  if (ev.status === "awarded") fail("This event is closed.")
+  const plan = counterPlan(ev)
+  if (!plan.length) fail("Every bid is at or below the market already.")
+  const messages: SourcingMessage[] = plan.map((c, i) => {
+    const line = ev.lines.find((l) => l.id === c.lineId)!
+    const role = position(line.positionId).name
+    return {
+      id: `${ev.id}-m${ev.messages.length + i + 1}`,
+      at: ctx.now,
+      by: IRIS,
+      supplierId: c.supplierId,
+      from: "compass",
+      text: `${role} is above the ${city(ev.cityId).name} market. Can you get to ${money(c.ask)}?`,
+      lineId: c.lineId,
+      ask: c.ask,
+      open: true,
+    }
+  })
+  const agencies = [...new Set(plan.map((c) => c.supplierId))]
+  return {
+    ...done(data, plan.length, withSourcing(data, { ...ev, messages: [...ev.messages, ...messages] })),
+    notices: agencies.map((s) => {
+      const n = plan.filter((c) => c.supplierId === s).length
+      return { text: `Iris countered ${n === 1 ? "one of your rates" : `${n} of your rates`} on ${ev.title} for Compass`, tone: "warning" as const, supplierId: s }
+    }),
+  }
+}
+
 /** Compass approves agencies' latest bids. Their prices go live on their rate cards, and the event closes once every bid is approved. */
 function approveBids(data: DemoData, ctx: CommandContext, input: { eventId: string; supplierIds: string[] }): Outcome<number> {
   if (!isCompass(ctx.ws)) forbid("Only Compass approves bids.")
@@ -1476,44 +1546,6 @@ function setAgencyAutoFill(data: DemoData, ctx: CommandContext, input: { supplie
   )
 }
 
-/**
- * Lets an agency stop sending timesheets it has nothing to add to: drafts that match Iris's clock go for approval on
- * their own, starting with the ones waiting now. Only the exceptions are left for the agency.
- */
-function setAutoSubmit(data: DemoData, ctx: CommandContext, input: { supplierId: string; enabled: boolean }): Outcome<number> {
-  const s = need(findSupplier(str(input?.supplierId, "Agency")), "That agency doesn't exist")
-  if (!isSupplier(ctx.ws, s.id) && !isCompass(ctx.ws)) forbid("Only the agency can change how it sends its hours.")
-  const on = new Set(data.settings?.autoSubmit ?? [])
-  if (input.enabled) on.add(s.id)
-  else on.delete(s.id)
-  const by = actorName(ctx)
-  const theirs = data.timesheets.filter((t) => t.supplierId === s.id)
-  const ready = input.enabled ? theirs.filter((t) => matchesClock(t, theirs.filter((o) => o.proId === t.proId))) : []
-  const submitted = ready.map((t) => ({
-    ...t,
-    status: "pending_approval" as const,
-    submittedAt: ctx.now,
-    history: [...t.history, change(ctx.now, "Iris", "submitted", { note: `Matched Iris's clock, so it went in for ${s.shortName}` })],
-  }))
-  return done(
-    data,
-    submitted.length,
-    { settings: { ...data.settings, autoSubmit: [...on] }, ...(submitted.length ? { timesheets: replaceSheets(data, submitted) } : {}) },
-    event(
-      data,
-      {
-        text: input.enabled
-          ? `${by} set ${s.shortName}'s timesheets that match Iris's clock to go in on their own${submitted.length ? `, starting with ${plural(submitted.length, "timesheet")}` : ""}`
-          : `${by} turned off automatic timesheets for ${s.shortName}`,
-        actor: by,
-        tone: "primary",
-        supplierId: s.id,
-      },
-      ctx.now,
-    ),
-  )
-}
-
 /* -------------------------------- Onboarding ------------------------------- */
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -1602,6 +1634,37 @@ function onboardUnit(data: DemoData, ctx: CommandContext, input: UnitInput): Out
     id,
     { directory: { ...data.directory, locations: [...data.directory.locations, unit] }, ...(budgets.length ? { budgets: [...data.budgets, ...budgets] } : {}) },
     event(data, { text: `${actorName(ctx)} added ${name} to ${owner.name}`, actor: actorName(ctx), tone: "primary", buyerId: owner.id }, ctx.now),
+  )
+}
+
+/** Adds a sheet of units at once, each checked like one added by hand and against the rows before it. Rows that fail are left out. */
+function importUnits(data: DemoData, ctx: CommandContext, input: { units: UnitInput[] }): Outcome<{ ids: string[]; skipped: number }> {
+  if (!isCompass(ctx.ws)) forbid("Only Compass adds units from a sheet.")
+  const rows = Array.isArray(input?.units) ? input.units.slice(0, 500) : fail("The sheet has no rows")
+  let next = data
+  const ids: string[] = []
+  try {
+    for (const row of rows) {
+      syncDirectory(next.directory)
+      try {
+        const outcome = onboardUnit(next, ctx, row)
+        next = outcome.data
+        ids.push(outcome.result)
+      } catch (e) {
+        if (!(e instanceof CommandError)) throw e
+      }
+    }
+  } finally {
+    syncDirectory(data.directory)
+  }
+  if (!ids.length) fail("No row on the sheet could be added")
+  const added = next.directory.locations.filter((l) => ids.includes(l.id))
+  const buyers = [...new Set(added.map((l) => l.buyerId))]
+  return done(
+    data,
+    { ids, skipped: rows.length - ids.length },
+    { directory: next.directory },
+    event(data, { text: `${actorName(ctx)} added ${plural(ids.length, "unit")} from a sheet`, actor: actorName(ctx), tone: "primary", ...(buyers.length === 1 ? { buyerId: buyers[0] } : {}) }, ctx.now),
   )
 }
 
@@ -1803,6 +1866,8 @@ export const COMMANDS = {
   withdrawTimesheets,
   editTimesheet,
   removeTimesheet,
+  addExpense,
+  removeExpense,
   setTips,
   createInvoiceGroup,
   removeFromGroup,
@@ -1819,6 +1884,7 @@ export const COMMANDS = {
   createSourcingEvent,
   submitBid,
   counterBid,
+  negotiateBids,
   approveBids,
   completeRequirement,
   verifyRequirement,
@@ -1828,12 +1894,12 @@ export const COMMANDS = {
   resolveUpload,
   resetDemo,
   setAgencyAutoFill,
-  setAutoSubmit,
   saveReport,
   deleteReport,
   scheduleReport,
   sendReport,
   onboardUnit,
+  importUnits,
   onboardAgency,
 }
 

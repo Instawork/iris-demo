@@ -1,25 +1,28 @@
-import { Building2, CalendarPlus, ChartColumn, Clock, ShieldCheck, type LucideIcon } from "lucide-react"
+import { BadgeDollarSign, CalendarPlus, ChartColumn, Clock, MapPinned, ShieldCheck, UsersRound, type LucideIcon } from "lucide-react"
+import { toast } from "sonner"
 
+import { CHAT_COMPOSER_ID } from "@/components/agent/agent-chat"
 import { useAgentThreads, type AgentMessage } from "@/components/agent/agent-store"
 import { compose } from "@/components/agent/agent-thread"
 import { COMPOSER_ID } from "@/components/home/agent-home"
 import type { TourBase, TourPicks } from "@/hooks/use-tour"
 import { canWork, requirementRows } from "@/lib/compliance"
 import { addDaysISO, formatDay, formatMonth, todayISO } from "@/lib/dates"
-import { fullName, plural } from "@/lib/format"
-import { benchmark } from "@/lib/market"
+import { fullName, money, plural } from "@/lib/format"
 import { standingOf } from "@/lib/pro-profile"
-import { buyer, location, position, supplier } from "@/lib/reference"
-import { clockHours, matchesClock, timesheetChecks, withAgency } from "@/lib/timesheets"
+import { buyer, location, position } from "@/lib/reference"
+import { irisCounters } from "@/lib/sourcing"
+import { timesheetChecks } from "@/lib/timesheets"
+import { SAMPLE_UNIT_SHEET } from "@/lib/unit-sheet"
 import type { DemoData, Pro, RequirementId, Timesheet } from "@/lib/types"
 import { CHECKS } from "@/lib/verification"
 
 /**
- * The guided demo: the core of a VMS in five parts, each played as the person who does it. Nothing moves on until the
+ * The guided demo: the core flows of a VMS, in the order Compass walks through them, each played as the person who does it. Nothing moves on until the
  * player clicks: "Do it for me" makes their next move on screen, typing a form in or clicking what the card points at.
  */
 
-export type ChapterId = "onboarding" | "shifts" | "compliance" | "timesheets" | "reporting"
+export type ChapterId = "units" | "shifts" | "assignments" | "compliance" | "timesheets" | "reporting" | "procurement"
 export type Placement = "top" | "bottom" | "left" | "right"
 
 /** Everything a step needs to decide where it is and whether the player has done it. */
@@ -70,6 +73,12 @@ export interface TourStep {
   success?: (ctx: TourContext) => string
   /** Where to return when the target disappears, like a dialog the player closed. */
   back?: string
+  /** The step that sets this one up, like the question whose answer it acts on. Played for the player when they jump here. */
+  needs?: string
+  /** Starts from an empty chat, so the answer it waits for is the one the player asks for. */
+  startsChat?: boolean
+  /** Acts on a reply in the bottom-right Agent Chat, so arriving here opens it. */
+  inChat?: boolean
   /** Fills in the screen the player is on, and returns the button they click to move on. */
   fill?: {
     when: (ctx: TourContext) => boolean
@@ -93,14 +102,16 @@ export interface TourChapter {
 
 export type TourItem = { kind: "intro"; id: "intro" } | TourChapter | TourStep | { kind: "finale"; id: "finale" }
 
-export const CHAPTER_ORDER: ChapterId[] = ["onboarding", "shifts", "compliance", "timesheets", "reporting"]
+export const CHAPTER_ORDER: ChapterId[] = ["units", "shifts", "assignments", "compliance", "timesheets", "reporting", "procurement"]
 
 export const CHAPTERS: Record<ChapterId, { number: number; label: string; short: string; icon: LucideIcon }> = {
-  onboarding: { number: 1, label: "Onboarding and rates", short: "Onboarding", icon: Building2 },
-  shifts: { number: 2, label: "Ordering shifts", short: "Ordering", icon: CalendarPlus },
-  compliance: { number: 3, label: "Compliance", short: "Compliance", icon: ShieldCheck },
-  timesheets: { number: 4, label: "Timesheets", short: "Timesheets", icon: Clock },
-  reporting: { number: 5, label: "Invoices and reporting", short: "Reporting", icon: ChartColumn },
+  units: { number: 1, label: "Units and cost centers", short: "Units", icon: MapPinned },
+  shifts: { number: 2, label: "Job postings", short: "Postings", icon: CalendarPlus },
+  assignments: { number: 3, label: "Worker assignments", short: "Assignments", icon: UsersRound },
+  compliance: { number: 4, label: "Worker compliance", short: "Compliance", icon: ShieldCheck },
+  timesheets: { number: 5, label: "Timesheets", short: "Timesheets", icon: Clock },
+  reporting: { number: 6, label: "Invoices and reporting", short: "Reporting", icon: ChartColumn },
+  procurement: { number: 7, label: "Procurement", short: "Procurement", icon: BadgeDollarSign },
 }
 
 const LEVY = "ws-levy"
@@ -271,13 +282,18 @@ const nextDate = () => formatDay(addDaysISO(todayISO(), 2), "MMMM do")
 export const askExample = () => `Create 8 bartender shifts at West Loop Arena on ${nextDate()} from 4pm to 11pm`
 const reportAsk = () => "What did we spend by agency last week?"
 
-/* -------------------------------- Onboarding ------------------------------- */
+/* ------------------------------- Cost centers ------------------------------ */
 
 const FORM = '[data-tour="unit-form"]'
 const SUBMIT = '[data-tour="unit-submit"]'
+const UNITS_SHEET = '[data-tour="units-sheet"]'
+const UNIT_CC = "LEV-4450"
+const SHEET_CCS = new Set(SAMPLE_UNIT_SHEET.map((r) => r["Financial Code"]))
 
-const newUnit = (ctx: TourContext) => ctx.data.directory.locations[0]
+const newUnit = (ctx: TourContext) => ctx.data.directory.locations.find((l) => l.costCenter === UNIT_CC)
 const unitRow = (ctx: TourContext) => (newUnit(ctx) ? one(`tr[data-row-id="${newUnit(ctx)!.id}"]`) : null)
+const sheetUnits = (ctx: TourContext) => ctx.data.directory.locations.filter((l) => SHEET_CCS.has(l.costCenter))
+const unitsAdded = () => [...document.querySelectorAll("[data-sonner-toast]")].some((t) => /units? added/.test(t.textContent ?? ""))
 
 const toggleOn = async (root: string, text: string) => {
   const button = buttonIn(root, text)
@@ -286,7 +302,7 @@ const toggleOn = async (root: string, text: string) => {
 
 const UNIT_FIELDS: [string, string][] = [
   ["Soldier Field", "Soldier Field"],
-  ["LEV-4450", "LEV-4450"],
+  [UNIT_CC, UNIT_CC],
   ["1410 Special Olympics Dr, Chicago, IL", "1410 Special Olympics Dr, Chicago, IL"],
   ["60605", "60605"],
 ]
@@ -305,15 +321,16 @@ async function fillUnit() {
 
 const EVENT = "rfp-chi-27"
 const event = (ctx: TourContext) => ctx.data.sourcing?.find((e) => e.id === EVENT)
-const BARTENDER_ROW = '[data-tour="role-row"][data-position="bartender"]'
-const bidRows = () => [...document.querySelectorAll('[role="dialog"] [data-tour="bid-row"][data-position="bartender"]')]
-/** The highest bid on Bartender Compass can still counter. */
-const counterable = () => bidRows().filter((row) => row.querySelector('[data-tour="counter"], [data-tour="send-counter"]')).pop()
-const counteredSince = (ctx: TourContext) => event(ctx)?.messages.find((m) => m.from === "compass" && m.ask !== undefined && m.at >= ctx.base.at)
+/** The counters Iris sent during the tour, and how many the agencies have answered. */
+const irisSince = (ctx: TourContext) => {
+  const ev = event(ctx)
+  return ev ? irisCounters(ev).filter((c) => c.message.at >= ctx.base.at) : []
+}
+const answered = (ctx: TourContext) => irisSince(ctx).filter((c) => c.outcome !== "waiting").length
+const negotiated = (ctx: TourContext) => irisSince(ctx).length > 0 && answered(ctx) === irisSince(ctx).length
 const approvedSince = (ctx: TourContext) => Object.values(event(ctx)?.approved ?? {}).filter((at) => at >= ctx.base.at).length
 const approveDialog = () => [...document.querySelectorAll('[role="dialog"]')].find((d) => d.querySelector("h2")?.textContent?.trim() === "Approve bids")
 const approveButton = () => [...(approveDialog()?.querySelectorAll("button") ?? [])].find((b) => /^Approve \d/.test(b.textContent?.trim() ?? ""))
-const closeSheet = () => (one('[data-slot="sheet-content"] [data-slot="sheet-close"]') as HTMLElement | null)?.click()
 
 /* ------------------------------ Shift creation ----------------------------- */
 
@@ -344,25 +361,33 @@ async function pickTwo() {
   }
 }
 
-const composerText = () => (document.getElementById(COMPOSER_ID) as HTMLTextAreaElement | null)?.value.trim() ?? ""
-const sendButton = () => inside(COMPOSER(), 'button[aria-label="Send"]')
+const composerText = (id = COMPOSER_ID) => (document.getElementById(id) as HTMLTextAreaElement | null)?.value.trim() ?? ""
+const sendButton = (id = COMPOSER_ID) => inside(COMPOSER(id), 'button[aria-label="Send"]')
 
-/** Types a question into the Home composer, leaving Send for the player. */
-async function typeAsk(text: string) {
-  const box = document.getElementById(COMPOSER_ID)
+/** Types a question into a composer, Home's unless told otherwise, leaving Send for the player. */
+async function typeAsk(text: string, id = COMPOSER_ID) {
+  const box = document.getElementById(id)
   if (!box) throw STOPPED
   await point(box)
-  compose(COMPOSER_ID, text)
-  await until(() => composerText() === text, 6000)
+  compose(id, text)
+  await until(() => composerText(id) === text, 6000)
   restCursor()
   await sleep(200)
-  return sendButton()
+  return sendButton(id)
 }
 
 /** The question box is free: nothing typed, and Iris isn't still answering. */
-const canAsk = (ctx: TourContext) => !!COMPOSER() && !composerText() && !useAgentThreads.getState().thinking[ctx.wsId]
+const canAsk = (ctx: TourContext, id = COMPOSER_ID) => !!COMPOSER(id) && !composerText(id) && !useAgentThreads.getState().thinking[ctx.wsId]
 
-const hasDraft = (ctx: TourContext) => ctx.thread.some((m) => m.actions?.some((a) => a.kind === "create-shift"))
+const offers = (ctx: TourContext, kind: string) => ctx.thread.some((m) => m.actions?.some((a) => a.kind === kind))
+const hasDraft = (ctx: TourContext) => offers(ctx, "create-shift")
+
+/** Sends a question for the player and waits for the answer the next step acts on. */
+const askFor = (text: () => string, ready: (ctx: TourContext) => boolean, id = COMPOSER_ID) => async (_: TourContext, api: TourApi) => {
+  await until(() => COMPOSER(id), 8000)
+  compose(id, text(), true)
+  await until(() => ready(api.now()), 15000)
+}
 
 /* ------------------------------- Compliance -------------------------------- */
 
@@ -432,13 +457,20 @@ async function attest() {
 /* -------------------------------- Timesheets ------------------------------- */
 
 const SCAN = '[data-tour="scan-sheet"]'
+const CHAT_OPEN = '[data-tour="agent-chat-open"]'
 
-/** Harbor's timesheets still with Harbor, and the ones that match Iris's clock exactly. */
-const harborDrafts = (data: DemoData) => {
-  const mine = data.timesheets.filter((t) => t.supplierId === "harbor")
-  const waiting = mine.filter(withAgency)
-  return { waiting, matching: waiting.filter((t) => matchesClock(t, mine.filter((o) => o.proId === t.proId))) }
-}
+/** The sheet's updates are saved but may not have reached the page yet. */
+const justScanned = () => [...document.querySelectorAll("[data-sonner-toast]")].some((t) => t.textContent?.includes("from the sheet"))
+
+const approveAsk = () => "Approve this week's timesheets"
+
+/** Levy timesheets approved as they were billed during the tour. A corrected one counts as the fix, not the batch. */
+const hoursApproved = (ctx: TourContext) =>
+  ctx.data.timesheets.filter((t) => {
+    if (t.buyerId !== "levy-chi") return false
+    const since = t.history.filter((h) => h.at >= ctx.base.at)
+    return since.some((h) => h.action === "approved") && !since.some((h) => h.action === "corrected")
+  }).length
 
 const scannedSince = (ctx: TourContext) =>
   ctx.data.timesheets.filter((t) => t.supplierId === "harbor" && t.history.some((h) => h.at >= ctx.base.at && `${h.note ?? ""} ${h.reason ?? ""}`.includes("sign-in sheet"))).length
@@ -447,6 +479,27 @@ const newestFirst = (a: Timesheet, b: Timesheet) => b.date.localeCompare(a.date)
 
 const SHEET = '[data-tour="timesheet-sheet"]'
 const MOVE = '[data-tour="move-dialog"]'
+const EXPENSE_FORM = '[data-tour="expense-form"]'
+const PARKING = "20.00"
+
+/** Last night's Harbor draft at the arena, where the agency paid for its workers' event parking. */
+const parkingSheet = (data: DemoData) =>
+  data.timesheets
+    .filter((t) => t.supplierId === "harbor" && t.status === "draft" && t.clockIn && t.clockOut && !t.expenses?.length && location(t.locationId).kind !== "Stadium")
+    .sort((a, b) => Number(b.locationId === "loc-wla") - Number(a.locationId === "loc-wla") || newestFirst(a, b))[0]
+
+const expenseSince = (ctx: TourContext) =>
+  ctx.data.timesheets.find((t) => t.supplierId === "harbor" && t.expenses?.some((e) => e.at >= ctx.base.at))
+
+const parkingHref = (ctx: TourContext) => {
+  const t = parkingSheet(ctx.data)
+  return t ? `/timesheets?ts=${t.id}` : "/timesheets"
+}
+
+async function fillParking() {
+  await type(inside(EXPENSE_FORM, '[data-tour="expense-amount"]'), PARKING)
+  return inside(EXPENSE_FORM, '[data-tour="expense-save"]')
+}
 
 /** Last night's Harbor bartender billed above the clock, while it's still waiting for approval. */
 const paddedSheet = (data: DemoData) =>
@@ -455,6 +508,14 @@ const paddedSheet = (data: DemoData) =>
     .sort(newestFirst)[0]
 
 const correctedSince = (ctx: TourContext) => ctx.data.timesheets.some((t) => t.buyerId === "levy-chi" && t.history.some((h) => h.action === "corrected" && h.at >= ctx.base.at))
+
+/** Iris's fix in the chat for the timesheet billed above the clock, or else the first fix she offers. */
+const proposalButton = (ctx: TourContext) => {
+  const plan = last('[data-tour="agent-plan"]')
+  const padded = paddedSheet(ctx.data)
+  return (padded && plan?.querySelector(`[data-ts="${padded.id}"] [data-tour="agent-accept-proposal"]`)) || plan?.querySelector('[data-tour="agent-accept-proposal"]') || null
+}
+
 
 /**
  * A clean Levy timesheet on the first page of Needs approval, for a worker their agency also has another approved role
@@ -495,6 +556,8 @@ const thisMonth = (data: DemoData) =>
   data.invoiceGroups.filter((g) => !!g.month && g.invoiceIds.length > 0).sort((a, b) => b.month!.localeCompare(a.month!))[0]
 
 const GROUP = '[data-tour="group-detail"]'
+const ACCRUALS = '[data-tour="accruals"]'
+const ACCRUE_TAB = '[role="tab"][data-value="accrue"]'
 
 /** Where Iris's latest answer links to its report. */
 const reportLink = (ctx: TourContext) => {
@@ -502,30 +565,30 @@ const reportLink = (ctx: TourContext) => {
   return undefined
 }
 
-const COMPOSER = () => document.getElementById(COMPOSER_ID)?.closest('[data-slot="input-group"]')
+const COMPOSER = (id = COMPOSER_ID) => document.getElementById(id)?.closest('[data-slot="input-group"]')
 
 export const SCRIPT: TourItem[] = [
   { kind: "intro", id: "intro" },
 
-  /* ------------------------- 1. Onboarding and rates ------------------------- */
+  /* ------------------------- 1. Units and cost centers ------------------------ */
   {
     kind: "chapter",
-    id: "chapter-onboarding",
-    chapter: "onboarding",
-    title: "Onboarding and rates",
+    id: "chapter-units",
+    chapter: "units",
+    title: "Units and cost centers",
     wsId: COMPASS,
     href: "/units",
-    shows: "Add a unit, then negotiate next year's rates.",
+    shows: "Add a venue by hand, or the whole roster at once.",
   },
   {
     kind: "step",
     id: "unit",
-    chapter: "onboarding",
-    label: "Add a unit",
+    chapter: "units",
+    label: "Add a cost center",
     wsId: COMPASS,
     path: /^\/units/,
     href: () => "/units",
-    title: () => (one(FORM) ? "Set up Soldier Field" : "Add a unit"),
+    title: () => (one(FORM) ? "Set up Soldier Field" : "Every unit is a cost center"),
     body: () => (one(FORM) ? "From the ZIP, Iris finds the agencies and workers that can staff it." : "It files itself under its sector, with a cost center for each department."),
     action: () => (one(FORM) ? "Type the details in grey, then Add unit" : "Click Add a unit"),
     targets: (ctx) => [unitRow(ctx) ?? one('[data-tour="unit-summary"]') ?? one('[data-tour="add-unit"]')],
@@ -533,12 +596,11 @@ export const SCRIPT: TourItem[] = [
     placement: "bottom",
     done: (ctx) => !!newUnit(ctx) && !one(FORM),
     success: (ctx) => `${newUnit(ctx)?.name ?? "The unit"} filed under ${newUnit(ctx) ? buyer(newUnit(ctx)!.buyerId).name : "its buyer"}`,
-    onDone: (_, api) => api.push("/agencies"),
     fill: {
       when: () => !!one(FORM) && !!(inside(FORM, SUBMIT) as HTMLButtonElement | null)?.disabled,
       run: fillUnit,
     },
-    skip: async (ctx, api) => {
+    skip: async (_, api) => {
       if (!one(FORM)) api.push("/units/new")
       await until(() => one(FORM), 8000)
       await press(await fillUnit())
@@ -547,103 +609,48 @@ export const SCRIPT: TourItem[] = [
   },
   {
     kind: "step",
-    id: "agencies",
-    chapter: "onboarding",
-    label: "Agencies",
+    id: "units-sheet",
+    chapter: "units",
+    label: "Upload the roster",
     wsId: COMPASS,
-    path: /^\/agencies$/,
-    href: () => "/agencies",
-    title: "Agencies join in one form",
-    body: "Insurance, agreement, rates and workers. Each one gets a compliance score.",
-    targets: () => [one('[data-tour="agencies-table"]')],
-    placement: "bottom",
-    onDone: (_, api) => api.push(`/procurement/${EVENT}`),
-    skip: () => undefined,
-  },
-  {
-    kind: "step",
-    id: "counter",
-    chapter: "onboarding",
-    label: "Counter a bid",
-    wsId: COMPASS,
-    path: new RegExp(`^/procurement/${EVENT}`),
-    href: () => `/procurement/${EVENT}`,
-    title: () => (bidRows().length ? "Counter the highest bid" : "Next year's rates, against the market"),
-    body: () => (bidRows().length ? "Iris suggests the ask from the market and the other bids." : `Each role's bids next to what ${benchmark("chi", "bartender").agencies} Chicago agencies charge, ranked after VA.`),
-    action: () => (one('[data-tour="send-counter"]') ? "Click Send" : bidRows().length ? "Click Counter, then Send" : "Open Bartender"),
-    targets: () => (bidRows().length ? [counterable()] : [one(BARTENDER_ROW)]),
-    clicks: () => (bidRows().length ? (inside(counterable(), '[data-tour="send-counter"]') ?? inside(counterable(), '[data-tour="counter"]')) : one(BARTENDER_ROW)),
-    placement: "left",
-    anchor: () => (bidRows().length ? one('[data-slot="sheet-content"]') : undefined),
-    done: (ctx) => !!counteredSince(ctx),
-    success: (ctx) => `Counter sent to ${supplier(counteredSince(ctx)!.supplierId).shortName}`,
-    onDone: () => closeSheet(),
-    fill: {
-      when: () => !!counterable() && !one('[data-tour="send-counter"]'),
-      run: async () => {
-        const row = counterable()
-        await press(inside(row, '[data-tour="counter"]'))
-        return until(() => inside(row, '[data-tour="send-counter"]'))
-      },
-    },
+    path: /^\/units/,
+    href: () => "/units",
+    title: () => (one('[data-tour="units-import"]') ? "Filed and checked" : one(UNITS_SHEET) ? "Compass's location roster" : "Or the whole roster at once"),
+    body: () =>
+      one('[data-tour="units-import"]') ? "What it can't place is held back, with the reason." : one(UNITS_SHEET) || unitsAdded() ? undefined : "The file Compass keeps today.",
+    action: () =>
+      one('[data-tour="units-import"]')
+        ? `Click ${one('[data-tour="units-import"]')?.textContent?.trim()}`
+        : one(UNITS_SHEET)
+          ? "Click Read the sheet"
+          : unitsAdded()
+            ? undefined
+            : "Click Upload a sheet",
+    targets: () => [one(UNITS_SHEET) ?? one('[data-tour="units-upload"]')],
+    clicks: () => (one(UNITS_SHEET) ? (one('[data-tour="units-import"]') ?? one('[data-tour="units-read"]')) : unitsAdded() ? undefined : one('[data-tour="units-upload"]')),
+    placement: "right",
+    done: (ctx) => sheetUnits(ctx).length > 0 && !one(UNITS_SHEET),
+    success: (ctx) => `${plural(sheetUnits(ctx).length, "unit")} added, each with its cost centers`,
+    // The closed dialog hands focus back to its button, where the next Enter would open it again.
+    onDone: () => (document.activeElement as HTMLElement | null)?.blur(),
     skip: async () => {
-      if (!bidRows().length) {
-        await press(one(BARTENDER_ROW))
-        await until(() => counterable())
-        await sleep(500)
-      }
-      const row = counterable()
-      if (!row?.querySelector('[data-tour="send-counter"]')) await press(inside(row, '[data-tour="counter"]'))
-      await press(await until(() => inside(row, '[data-tour="send-counter"]')))
+      if (!one(UNITS_SHEET)) await press(one('[data-tour="units-upload"]'))
+      if (!one('[data-tour="units-import"]')) await press(await until(() => one('[data-tour="units-read"]')))
+      const add = await until(() => one('[data-tour="units-import"]'), 4000)
+      await sleep(1200)
+      await press(add)
     },
-  },
-  {
-    kind: "step",
-    id: "approve",
-    chapter: "onboarding",
-    label: "Approve the rest",
-    wsId: COMPASS,
-    path: new RegExp(`^/procurement/${EVENT}`),
-    href: () => `/procurement/${EVENT}`,
-    title: "Approve the rest",
-    body: "Approved bids go live on each agency's rate card.",
-    action: () => (approveDialog() ? "Click Approve" : "Click Approve bids"),
-    targets: () => (approveDialog() ? [approveButton()] : [one('[data-tour="approve-all"]')]),
-    placement: "bottom",
-    anchor: () => approveDialog(),
-    done: (ctx) => approvedSince(ctx) > 0,
-    success: (ctx) => `${plural(approvedSince(ctx), "bid")} approved. The new rates are live`,
-    onDone: (_, api) => api.push("/procurement?tab=contracts"),
-    skip: async () => {
-      if (!approveDialog()) await press(one('[data-tour="approve-all"]'))
-      await sleep(500)
-      await press(await until(() => approveButton()))
-    },
-  },
-  {
-    kind: "step",
-    id: "contracts",
-    chapter: "onboarding",
-    label: "Contracts",
-    wsId: COMPASS,
-    path: /^\/procurement$/,
-    href: () => "/procurement?tab=contracts",
-    title: "Every contract, with the new terms",
-    body: "Each agency's VA, payment terms and length.",
-    targets: () => [one('[data-tour="contracts"]')],
-    placement: "bottom",
-    skip: () => undefined,
   },
 
-  /* --------------------------- 2. Ordering shifts ---------------------------- */
+  /* ------------------------------ 2. Job postings ----------------------------- */
   {
     kind: "chapter",
     id: "chapter-shifts",
     chapter: "shifts",
-    title: "Ordering shifts",
+    title: "Job postings",
     wsId: LEVY,
     href: "/",
-    shows: "Book shifts in a sentence, or send them to one agency.",
+    shows: "Post shifts in a sentence.",
   },
   {
     kind: "step",
@@ -657,15 +664,13 @@ export const SCRIPT: TourItem[] = [
     action: "Send it with Enter",
     example: askExample,
     targets: () => [COMPOSER()],
-    clicks: sendButton,
+    clicks: () => sendButton(),
     fill: { when: canAsk, run: () => typeAsk(askExample()) },
     placement: "top",
     done: (ctx) => hasDraft(ctx) || !!booked(ctx),
     success: () => "Draft ready",
-    skip: async (_, api) => {
-      compose(COMPOSER_ID, askExample(), true)
-      await until(() => hasDraft(api.now()), 15000)
-    },
+    startsChat: true,
+    skip: askFor(askExample, hasDraft),
   },
   {
     kind: "step",
@@ -685,15 +690,27 @@ export const SCRIPT: TourItem[] = [
     success: () => "Shifts posted",
     onDone: (_, api) => api.push("/shifts/new"),
     back: "ask",
+    needs: "ask",
     skip: async (_, api) => {
       await press(last('[data-tour="agent-create-shift"]'))
       await until(() => booked(api.now()))
     },
   },
+
+  /* --------------------------- 3. Worker assignments --------------------------- */
+  {
+    kind: "chapter",
+    id: "chapter-assignments",
+    chapter: "assignments",
+    title: "Worker assignments",
+    wsId: LEVY,
+    href: "/shifts/new",
+    shows: "Send it to one agency and ask for workers by name.",
+  },
   {
     kind: "step",
     id: "one-agency",
-    chapter: "shifts",
+    chapter: "assignments",
     label: "Send to one agency",
     wsId: LEVY,
     path: /^\/shifts\/new/,
@@ -731,12 +748,12 @@ export const SCRIPT: TourItem[] = [
     },
   },
 
-  /* ------------------------------ 3. Compliance ------------------------------ */
+  /* ------------------------------ 4. Compliance ------------------------------ */
   {
     kind: "chapter",
     id: "chapter-compliance",
     chapter: "compliance",
-    title: "Compliance",
+    title: "Worker compliance",
     wsId: METRO,
     href: "/professionals?filter=not_compliant",
     shows: "Renew an expired document. Iris checks it with the issuer.",
@@ -786,7 +803,7 @@ export const SCRIPT: TourItem[] = [
     },
   },
 
-  /* ------------------------------ 4. Timesheets ------------------------------ */
+  /* ------------------------------ 5. Timesheets ------------------------------ */
   {
     kind: "chapter",
     id: "chapter-agency-hours",
@@ -794,7 +811,7 @@ export const SCRIPT: TourItem[] = [
     title: "Timesheets",
     wsId: HARBOR,
     href: "/timesheets",
-    shows: "Drafted from the clock, or read off a paper sheet.",
+    shows: "Agencies send hours already checked against the clock, and what they paid for the shift.",
   },
   {
     kind: "step",
@@ -804,13 +821,21 @@ export const SCRIPT: TourItem[] = [
     wsId: HARBOR,
     path: /^\/timesheets/,
     href: () => "/timesheets",
-    title: () => (one('[data-tour="scan-apply"]') ? "Matched to workers, checked against the clock" : one(SCAN) ? "Iris reads it" : "Venue still on paper?"),
-    action: () => (one('[data-tour="scan-apply"]') ? "Click Update" : one(SCAN) ? "Click Read the sheet" : "Click Scan a sign-in sheet"),
+    title: () => (one('[data-tour="scan-apply"]') || justScanned() ? "Matched to each worker on the shift" : one(SCAN) ? "Iris reads it" : "First, what doesn't match the clock"),
+    body: () => (one(SCAN) || justScanned() ? undefined : "It's at the top. Here, a venue that still signs in on paper."),
+    action: () => (one('[data-tour="scan-apply"]') ? "Click Update" : one(SCAN) ? "Click Read the sheet" : justScanned() ? undefined : "Click Scan a sign-in sheet"),
     targets: () => (one(SCAN) ? [one(SCAN)] : [one('[data-tour="scan-sheet-open"]')]),
-    clicks: () => (one(SCAN) ? (one('[data-tour="scan-apply"]') ?? one('[data-tour="scan-read"]')) : one('[data-tour="scan-sheet-open"]')),
+    clicks: () => (one(SCAN) ? (one('[data-tour="scan-apply"]') ?? one('[data-tour="scan-read"]')) : justScanned() ? undefined : one('[data-tour="scan-sheet-open"]')),
     placement: "right",
     done: (ctx) => scannedSince(ctx) > 0 && !one(SCAN),
     success: (ctx) => `Updated ${plural(scannedSince(ctx), "timesheet")} from the sheet`,
+    // The closed dialog hands focus back to its button, where the next Enter would open it again.
+    // Its toast would sit over the button the next step points at.
+    onDone: (ctx, api) => {
+      ;(document.activeElement as HTMLElement | null)?.blur()
+      toast.dismiss()
+      api.push(parkingHref(ctx))
+    },
     skip: async () => {
       if (!one(SCAN)) await press(one('[data-tour="scan-sheet-open"]'))
       if (!one('[data-tour="scan-apply"]')) await press(await until(() => one('[data-tour="scan-read"]')))
@@ -821,24 +846,37 @@ export const SCRIPT: TourItem[] = [
   },
   {
     kind: "step",
-    id: "auto-submit",
+    id: "expense",
     chapter: "timesheets",
-    label: "Auto-submit",
+    label: "Bill an expense",
     wsId: HARBOR,
     path: /^\/timesheets/,
-    href: () => "/timesheets",
-    title: "Already drafted from the clock",
-    body: (ctx) => {
-      const { waiting, matching } = harborDrafts(ctx.data)
-      return waiting.length ? `${matching.length} of ${waiting.length} match it exactly.` : undefined
+    href: parkingHref,
+    title: () => (one(EXPENSE_FORM) ? "Parking, at cost" : "Then what it paid for the shift"),
+    body: () => (one(EXPENSE_FORM) ? "No markup. The buyer approves it with the hours." : "Event parking, or a background check the event required."),
+    action: () => (one(EXPENSE_FORM) ? `Enter $${PARKING}, then Add` : one(SHEET) ? "Click Add expense" : "Open the highlighted timesheet"),
+    targets: (ctx) => {
+      if (one(EXPENSE_FORM)) return [one(EXPENSE_FORM)]
+      if (one(SHEET)) return [one('[data-tour="expense-add"]')]
+      const t = parkingSheet(ctx.data)
+      return [t && one(`tr[data-row-id="${t.id}"]`)]
     },
-    action: "Turn on Auto-submit",
-    targets: () => [one('[data-tour="auto-submit"]')],
-    clicks: () => inside('[data-tour="auto-submit"]', '[role="switch"]'),
-    placement: "bottom",
-    done: (ctx) => !!ctx.data.settings?.autoSubmit?.includes("harbor"),
-    success: () => "Matching timesheets now submit themselves",
-    skip: () => press(inside('[data-tour="auto-submit"]', '[role="switch"]')),
+    clicks: () => (one(EXPENSE_FORM) ? inside(EXPENSE_FORM, '[data-tour="expense-save"]') : one('[data-tour="expense-add"]')),
+    placement: "left",
+    done: (ctx) => !!expenseSince(ctx),
+    success: (ctx) => `${money(expenseSince(ctx)?.expenses?.at(-1)?.amount ?? Number(PARKING))} parking added`,
+    onDone: (_, api) => api.push("/timesheets"),
+    fill: {
+      when: () => !!one(EXPENSE_FORM) && !!(inside(EXPENSE_FORM, '[data-tour="expense-save"]') as HTMLButtonElement | null)?.disabled,
+      run: fillParking,
+    },
+    skip: async (ctx, api) => {
+      if (!one(SHEET)) api.push(parkingHref(ctx))
+      if (!one(EXPENSE_FORM)) await press(await until(() => one('[data-tour="expense-add"]'), 8000))
+      await until(() => one(EXPENSE_FORM))
+      await press(await fillParking())
+      await until(() => expenseSince(api.now()), 8000)
+    },
   },
   {
     kind: "chapter",
@@ -847,33 +885,7 @@ export const SCRIPT: TourItem[] = [
     title: "Timesheets",
     wsId: LEVY,
     href: "/timesheets",
-    shows: "Approve the hours, and split one by role.",
-  },
-  {
-    kind: "step",
-    id: "hours",
-    chapter: "timesheets",
-    label: "Approve at the clock",
-    wsId: LEVY,
-    path: /^\/timesheets/,
-    href: () => "/timesheets",
-    title: () => (one(SHEET) ? "Approve at the clock's hours" : "Checked against the clock"),
-    body: (ctx) => {
-      if (one(SHEET)) return undefined
-      const t = paddedSheet(ctx.data)
-      return t?.clock ? `A Harbor bartender billed ${t.hours} hours. The clock shows ${clockHours(t.clock)}.` : undefined
-    },
-    action: () => (one(SHEET) ? "Click Approve at the clock's hours" : "Open the flagged timesheet"),
-    targets: () => (one(SHEET) ? [one('[data-tour="accept-proposal"]')] : [one(".tour-flagged")]),
-    placement: "left",
-    anchor: () => one(SHEET),
-    done: correctedSince,
-    success: () => "Corrected to the clock and approved",
-    onDone: (_, api) => api.push("/timesheets"),
-    skip: async () => {
-      if (!one(SHEET)) await press(one(".tour-flagged"))
-      await press(await until(() => one('[data-tour="accept-proposal"]')))
-    },
+    shows: "Split a shift by role, then approve the week in one message.",
   },
   {
     kind: "step",
@@ -927,8 +939,83 @@ export const SCRIPT: TourItem[] = [
       await press(one('[data-tour="move-submit"]'))
     },
   },
+  {
+    kind: "step",
+    id: "approve-ask",
+    chapter: "timesheets",
+    label: "Approve in a sentence",
+    wsId: LEVY,
+    path: /^\/timesheets/,
+    href: () => "/timesheets",
+    title: "Then approve the week at once",
+    action: () => (COMPOSER(CHAT_COMPOSER_ID) ? "Send it with Enter" : "Click Agent Chat"),
+    example: approveAsk,
+    targets: () => [COMPOSER(CHAT_COMPOSER_ID) ?? one(CHAT_OPEN)],
+    clicks: () => sendButton(CHAT_COMPOSER_ID) ?? one(CHAT_OPEN),
+    fill: { when: (ctx) => canAsk(ctx, CHAT_COMPOSER_ID), run: () => typeAsk(approveAsk(), CHAT_COMPOSER_ID) },
+    placement: "left",
+    done: (ctx) => offers(ctx, "approve-timesheets") || hoursApproved(ctx) > 0,
+    success: () => "Checked against the clock",
+    startsChat: true,
+    skip: async (ctx, api) => {
+      if (!COMPOSER(CHAT_COMPOSER_ID)) await press(one(CHAT_OPEN))
+      await askFor(approveAsk, (now) => offers(now, "approve-timesheets"), CHAT_COMPOSER_ID)(ctx, api)
+    },
+  },
+  {
+    kind: "step",
+    id: "fix",
+    chapter: "timesheets",
+    label: "Fix what doesn't match",
+    wsId: LEVY,
+    path: /^\/timesheets/,
+    href: () => "/timesheets",
+    title: "What doesn't match comes first",
+    body: (ctx) => (proposalButton(ctx) ? "Iris proposes the clock's hours." : undefined),
+    action: (ctx) => {
+      const hrs = proposalButton(ctx)?.textContent?.trim()
+      const row = proposalButton(ctx)?.closest('[data-tour="agent-flag"]')
+      const name = row?.querySelector(".font-semibold")?.textContent?.split(" ")[0]
+      return hrs ? `Click ${hrs}${name ? ` for ${name}` : ""}` : "Click the proposed hours"
+    },
+    targets: () => [last('[data-tour="agent-plan"]')],
+    clicks: proposalButton,
+    placement: "left",
+    done: correctedSince,
+    inChat: true,
+    success: () => "Corrected to the clock and approved",
+    back: "approve-ask",
+    needs: "approve-ask",
+    skip: async (ctx, api) => {
+      await press(proposalButton(ctx))
+      await until(() => correctedSince(api.now()))
+    },
+  },
+  {
+    kind: "step",
+    id: "approve-hours",
+    chapter: "timesheets",
+    label: "Approve the rest",
+    wsId: LEVY,
+    path: /^\/timesheets/,
+    href: () => "/timesheets",
+    title: "Then the rest in one click",
+    action: () => `Click ${last('[data-tour="agent-approve-timesheets"]')?.textContent?.trim() || "Approve"}`,
+    targets: () => [last('[data-tour="agent-plan"]')],
+    clicks: () => last('[data-tour="agent-approve-timesheets"]'),
+    placement: "left",
+    done: (ctx) => hoursApproved(ctx) > 0,
+    inChat: true,
+    success: (ctx) => `${plural(hoursApproved(ctx), "timesheet")} approved`,
+    back: "approve-ask",
+    needs: "approve-ask",
+    skip: async (_, api) => {
+      await press(last('[data-tour="agent-approve-timesheets"]'))
+      await until(() => hoursApproved(api.now()) > 0)
+    },
+  },
 
-  /* ------------------------- 5. Invoices and reporting ------------------------ */
+  /* ------------------------- 6. Invoices and reporting ------------------------ */
   {
     kind: "chapter",
     id: "chapter-reporting",
@@ -961,11 +1048,48 @@ export const SCRIPT: TourItem[] = [
       return [g && one(`tr[data-row-id="${g.id}"]`)]
     },
     placement: "right",
-    onDone: (_, api) => api.push("/"),
     skip: async (ctx, api) => {
       const g = thisMonth(ctx.data)
       if (g) api.push(`/invoices/groups/${g.id}`)
     },
+  },
+  {
+    kind: "step",
+    id: "tips",
+    chapter: "reporting",
+    label: "Tips",
+    wsId: COMPASS,
+    path: /^\/invoices\/groups\/[^/]+$/,
+    href: (ctx) => {
+      const g = thisMonth(ctx.data)
+      return g ? `/invoices/groups/${g.id}` : "/invoices"
+    },
+    title: () => (one('[data-tour="venue-tips"]') ? "One line per venue and night" : "Tips, billed the way venues approve them"),
+    body: () => (one('[data-tour="venue-tips"]') ? "Passed through with no markup. Hover for each worker's share." : undefined),
+    action: () => (one('[data-tour="venue-tips"]') ? undefined : "Click Tips"),
+    targets: () => {
+      const rows = [...document.querySelectorAll('[data-tour="venue-tips"]')].slice(0, 3)
+      return rows.length ? rows : [one(`${GROUP} [role="tab"][data-value="tips"]`)]
+    },
+    placement: "bottom",
+    onDone: (_, api) => api.push("/invoices?filter=accrue"),
+    skip: () => press(one(`${GROUP} [role="tab"][data-value="tips"]`)),
+  },
+  {
+    kind: "step",
+    id: "accruals",
+    chapter: "reporting",
+    label: "Accruals",
+    wsId: COMPASS,
+    path: /^\/invoices$/,
+    href: () => "/invoices?filter=accrue",
+    title: () => (one(ACCRUALS) ? "To accrue, by cost center" : "Spend before the invoice lands"),
+    body: () => (one(ACCRUALS) ? "Hours worked that no invoice covers yet. Accounting books it at month end." : undefined),
+    action: () => (one(ACCRUALS) ? undefined : "Click Not invoiced yet"),
+    targets: () => (one(ACCRUALS) ? [one(ACCRUALS), one('[data-tour="accrual-total"]')] : [one(ACCRUE_TAB)]),
+    placement: "bottom",
+    onDone: (_, api) => api.push("/"),
+    skip: () => press(one(ACCRUE_TAB)),
   },
   {
     kind: "step",
@@ -979,15 +1103,13 @@ export const SCRIPT: TourItem[] = [
     example: reportAsk,
     action: "Send it with Enter",
     targets: () => [COMPOSER()],
-    clicks: sendButton,
+    clicks: () => sendButton(),
     fill: { when: canAsk, run: () => typeAsk(reportAsk()) },
     placement: "top",
     done: (ctx) => !!reportLink(ctx),
     success: () => "Answered",
-    skip: async (_, api) => {
-      compose(COMPOSER_ID, reportAsk(), true)
-      await until(() => reportLink(api.now()), 15000)
-    },
+    startsChat: true,
+    skip: askFor(reportAsk, (ctx) => !!reportLink(ctx)),
   },
   {
     kind: "step",
@@ -1005,7 +1127,79 @@ export const SCRIPT: TourItem[] = [
     done: (ctx) => ctx.path.startsWith("/reports/"),
     success: () => "Your report",
     back: "ask-report",
+    needs: "ask-report",
     skip: (ctx, api) => api.push(reportLink(ctx) ?? "/reports"),
+  },
+
+  /* ------------------------------ 7. Procurement ----------------------------- */
+  {
+    kind: "chapter",
+    id: "chapter-procurement",
+    chapter: "procurement",
+    title: "Procurement",
+    wsId: COMPASS,
+    href: `/procurement/${EVENT}`,
+    shows: "Next year's rates, every agency's bids, countered at once.",
+  },
+  {
+    kind: "step",
+    id: "negotiate",
+    chapter: "procurement",
+    label: "Negotiate every bid",
+    wsId: COMPASS,
+    path: new RegExp(`^/procurement/${EVENT}`),
+    href: () => `/procurement/${EVENT}`,
+    title: (ctx) => (irisSince(ctx).length ? "Answers take a day or two" : "Every bid above the market, countered at once"),
+    body: (ctx) => (irisSince(ctx).length ? "Sped up here so you can watch." : undefined),
+    action: (ctx) => (irisSince(ctx).length ? "Watch the answers come in" : `Click ${one('[data-tour="negotiate"]')?.textContent?.trim() || "Send counters"}`),
+    targets: () => [one('[data-tour="iris-negotiate"]')],
+    clicks: () => one('[data-tour="negotiate"]'),
+    placement: "left",
+    status: (ctx) => (irisSince(ctx).length && !negotiated(ctx) ? `${answered(ctx)} of ${irisSince(ctx).length} answered` : undefined),
+    done: negotiated,
+    success: () => "Every agency answered",
+    skip: async (_, api) => {
+      if (!irisSince(api.now()).length) await press(one('[data-tour="negotiate"]'))
+      await until(() => negotiated(api.now()), 30000)
+    },
+  },
+  {
+    kind: "step",
+    id: "approve",
+    chapter: "procurement",
+    label: "Approve the best bids",
+    wsId: COMPASS,
+    path: new RegExp(`^/procurement/${EVENT}`),
+    href: () => `/procurement/${EVENT}`,
+    title: "Approve the best bids",
+    body: "Approved bids go live on each agency's rate card.",
+    action: () => (approveDialog() ? "Click Approve" : "Click Approve bids"),
+    targets: () => (approveDialog() ? [approveButton()] : [one('[data-tour="approve-all"]')]),
+    placement: "bottom",
+    anchor: () => approveDialog(),
+    done: (ctx) => approvedSince(ctx) > 0,
+    success: (ctx) => `${plural(approvedSince(ctx), "bid")} approved. The new rates are live`,
+    onDone: (_, api) => api.push("/procurement?tab=rates"),
+    skip: async () => {
+      if (!approveDialog()) await press(one('[data-tour="approve-all"]'))
+      await sleep(500)
+      await press(await until(() => approveButton()))
+    },
+  },
+  {
+    kind: "step",
+    id: "coverage",
+    chapter: "procurement",
+    label: "Market rates",
+    wsId: COMPASS,
+    path: /^\/procurement$/,
+    href: () => "/procurement?tab=rates",
+    title: () => (one('[data-tour="market-rates"]') ? "Every role, every market, one standard" : "Who has a rate where"),
+    body: () => (one('[data-tour="market-rates"]') ? "Agencies price Compass's definition of each role, so every rate compares like for like." : undefined),
+    action: () => (one('[data-tour="market-rates"]') ? undefined : "Click Market rates"),
+    targets: () => [one('[data-tour="market-rates"]') ?? one('[role="tab"][data-value="rates"]')],
+    placement: "top",
+    skip: () => press(one('[role="tab"][data-value="rates"]')),
   },
 
   { kind: "finale", id: "finale" },

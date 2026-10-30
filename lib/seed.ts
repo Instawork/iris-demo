@@ -8,13 +8,14 @@ import { lineOf, monthlyGroups } from "@/lib/domain/invoicing"
 import { seedRateLog } from "@/lib/rate-log"
 import { defaultReports } from "@/lib/reports"
 import { seedSourcing } from "@/lib/sourcing"
-import { change, hoursFor, laborAmount, withOvertime } from "@/lib/timesheets"
+import { change, expensesOf, hoursFor, laborAmount, withOvertime } from "@/lib/timesheets"
 import type {
   ActivityEvent,
   ClockRecord,
   ComplianceItem,
   Counters,
   DemoData,
+  Expense,
   Invoice,
   Pro,
   ProReview,
@@ -28,7 +29,7 @@ import type {
   Upload,
 } from "@/lib/types"
 
-export const DATA_VERSION = 20
+export const DATA_VERSION = 21
 
 const FIRST_NAMES = [
   "Aaliyah", "Andre", "Ana", "Brianna", "Carlos", "Chen", "Dario", "Deja", "Elena", "Emeka", "Fatima", "Gabriel",
@@ -565,11 +566,13 @@ export function generateDemoData(today = todayISO()): DemoData {
 
   plantStoryGroups(groups, today)
   plantHoursStory(r, counters, groups, timesheets, pros, rateCards, today, nowISO)
+  clockHarbor(timesheets)
   plantPaperSheet(r, counters, groups, timesheets, pros, rateCards, today)
   plantOvertime(counters, groups, timesheets, pros, rateCards, today)
   plantSentHome(groups, timesheets, today)
   plantMissingPunch(timesheets, today)
   plantRejections(r, timesheets, today)
+  plantExpenses(timesheets, today)
   const sheets = withOvertime(timesheets)
   const { invoices, invoiceGroups } = generateInvoices(counters, sheets, pros, today)
   plantBillingError(sheets, invoices, today)
@@ -804,8 +807,8 @@ function plantSentHome(groups: ShiftGroup[], timesheets: Timesheet[], today: str
 }
 
 /**
- * A Harbor concessions shift two days ago whose hours are still drafts: the venue signed its crew in on paper, so the
- * agency scans the sheet. Planted so the scan has a shift to read whatever day the demo runs.
+ * A Harbor concessions shift two days ago whose hours are still drafts: the venue signed its crew in on paper, so Iris's
+ * clock has no punches and the agency scans the sheet. Planted so the scan has a shift to read whatever day the demo runs.
  */
 function plantPaperSheet(r: Random, counters: Counters, groups: ShiftGroup[], timesheets: Timesheet[], pros: Pro[], rateCards: RateCard[], today: string) {
   const date = addDaysISO(today, -2)
@@ -848,8 +851,6 @@ function plantPaperSheet(r: Random, counters: Counters, groups: ShiftGroup[], ti
   groups.push(group)
   const created = addHoursISO(isoAt(date, group.end), 0.5)
   for (const slot of group.slots) {
-    const inAt = hhmmFromMinutes(minutesOf(group.start) + r.int(-8, 6))
-    const outAt = hhmmFromMinutes(minutesOf(group.end) + r.int(-6, 10))
     timesheets.push({
       id: `ts-${counters.ts++}`,
       groupId: group.id,
@@ -863,18 +864,27 @@ function plantPaperSheet(r: Random, counters: Counters, groups: ShiftGroup[], ti
       scheduledStart: group.start,
       scheduledEnd: group.end,
       scheduledBreakMins: group.breakMins,
-      clockIn: inAt,
-      clockOut: outAt,
       breakMins: 30,
-      hours: paidHours(inAt, outAt, 30),
+      hours: 0,
       otHours: 0,
-      clock: { in: inAt, out: outAt, breakMins: 30, source: "iris_checkin" },
       billRate: card.billRate,
       tips: 0,
       status: "draft",
       source: "csv",
-      history: [change(created, "Iris", "created", { note: "From the clock" })],
+      history: [change(created, "Iris", "created", { note: "From the schedule. The venue signs in on paper" })],
     })
+  }
+}
+
+/** Harbor's crews check in with Iris everywhere but the paper venue, so its drafts start from the clock. */
+function clockHarbor(timesheets: Timesheet[]) {
+  for (const t of timesheets) {
+    if (t.supplierId !== "harbor" || t.status !== "draft" || t.clock) continue
+    t.clockIn = t.scheduledStart
+    t.clockOut = t.scheduledEnd
+    t.breakMins = t.scheduledBreakMins
+    t.hours = paidHours(t.scheduledStart, t.scheduledEnd, t.scheduledBreakMins)
+    t.clock = { in: t.scheduledStart, out: t.scheduledEnd, breakMins: t.scheduledBreakMins, source: "iris_checkin" }
   }
 }
 
@@ -907,6 +917,30 @@ function plantRejections(r: Random, timesheets: Timesheet[], today: string) {
       change(at, by, "rejected", { reason, note }),
     ]
   }
+}
+
+const PARKING: Record<string, number> = { "loc-lfs": 25, "loc-wla": 20, "loc-nsb": 18 }
+
+/**
+ * Event-day parking the agencies paid at the stadium, arena and ballpark, on one shift in eight there, and two second
+ * background checks a youth camp at Peachtree required.
+ */
+function plantExpenses(timesheets: Timesheet[], today: string) {
+  const from = addDaysISO(today, -35)
+  const billable = (t: Timesheet) => (t.status === "approved" || t.status === "pending_approval") && t.date >= from && t.hours > 0
+  const add = (t: Timesheet, kind: Expense["kind"], amount: number, note?: string) => {
+    const at = addHoursISO(isoAt(t.date, t.scheduledEnd), 1)
+    t.expenses = [...(t.expenses ?? []), { id: `${t.id}-e${(t.expenses?.length ?? 0) + 1}`, kind, amount, ...(note ? { note } : {}), at, by: supplierName(t.supplierId) }]
+  }
+  timesheets
+    .filter((t) => billable(t) && PARKING[t.locationId])
+    .forEach((t, i) => {
+      if (i % 8 === 3) add(t, "parking", PARKING[t.locationId], "Event-day lot")
+    })
+  timesheets
+    .filter((t) => billable(t) && t.locationId === "loc-pu")
+    .slice(-2)
+    .forEach((t) => add(t, "background_check", 35, "Youth camp required a second check"))
 }
 
 const supplierName = (id: string) => {
@@ -1001,7 +1035,7 @@ function plantBillingError(timesheets: Timesheet[], invoices: Invoice[], today: 
 }
 
 function invoiceTotalRaw(inv: Invoice) {
-  return round2(inv.lines.reduce((sum, l) => sum + l.amount + l.tips, 0))
+  return round2(inv.lines.reduce((sum, l) => sum + l.amount + l.tips + expensesOf(l), 0))
 }
 
 function generateUploads(counters: Counters, today: string): Upload[] {

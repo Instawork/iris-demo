@@ -7,7 +7,7 @@ import { emptyData, type BookingInput, type RateCardInput } from "@/lib/domain/c
 import type { AgencyInput, ApproveResult, CommandInput, CommandName, CommandResult, Notice, UnitInput, UploadApply } from "@/lib/domain/commands"
 import { applyChanges, type Changes } from "@/lib/domain/sync"
 import { DEFAULT_WORKSPACE_ID, syncDirectory, workspace } from "@/lib/reference"
-import type { DemoData, ReportSchedule, ReportSpec, RequirementId, RosterStatus, Upload, Verification } from "@/lib/types"
+import type { DemoData, ExpenseKind, ReportSchedule, ReportSpec, RequirementId, RosterStatus, Upload, Verification } from "@/lib/types"
 
 export { eligiblePros, emptyData, joinNames, notifiedSuppliers, pickedOffer, supplierReleasePlan } from "@/lib/domain/core"
 export type { BookingInput, Patch, RateCardInput } from "@/lib/domain/core"
@@ -36,6 +36,7 @@ interface StoreState {
   sendReport: (id: string, recipients?: string[]) => Promise<number>
   /** Adds a unit to a buyer. Resolves to its location id. */
   onboardUnit: (input: UnitInput) => Promise<string | undefined>
+  importUnits: (units: UnitInput[]) => Promise<{ ids: string[]; skipped: number } | undefined>
   /** Adds an agency with its rate card and Pros. Resolves to its id. */
   onboardAgency: (input: AgencyInput) => Promise<string | undefined>
   signOut: () => Promise<void>
@@ -54,7 +55,6 @@ interface StoreState {
   /** Moves a worker to another role from a time during the shift. Resolves to the new role's bill rate. */
   moveToRole: (input: { groupId: string; slotId: string; positionId: string; at: string; note?: string }) => Promise<{ positionId: string; billRate: number; split: boolean } | undefined>
   /** Turns automatic submission on or off for an agency. Resolves to how many waiting drafts went in. */
-  setAutoSubmit: (supplierId: string, enabled: boolean) => Promise<number | undefined>
   setRoster: (buyerId: string, proIds: string[], status: RosterStatus | null) => Promise<void>
   /** Approves pending hours onto this week's open invoice. A reason approves flagged ones as billed. Hours from a closed week are invoiced right away. */
   approveTimesheets: (ids: string[], reason?: string) => Promise<ApproveResult | undefined>
@@ -65,6 +65,8 @@ interface StoreState {
   withdrawTimesheets: (ids: string[]) => Promise<number>
   editTimesheet: (id: string, times: TimesInput, note?: string) => Promise<boolean>
   removeTimesheet: (id: string, reason: string) => Promise<boolean>
+  addExpense: (timesheetId: string, kind: ExpenseKind, amount: number, note?: string) => Promise<boolean>
+  removeExpense: (timesheetId: string, expenseId: string) => Promise<boolean>
   setTips: (entries: { timesheetId: string; tips: number }[]) => Promise<void>
   createInvoiceGroup: (name: string, invoiceIds: string[]) => Promise<string>
   removeFromGroup: (invoiceId: string) => Promise<void>
@@ -79,6 +81,7 @@ interface StoreState {
   submitBid: (eventId: string, lines: Record<string, { proRate: number; markupPct: number }>, note?: string) => Promise<number | undefined>
   counterBid: (eventId: string, supplierId: string, lineId: string, ask: number, note?: string) => Promise<boolean>
   approveBids: (eventId: string, supplierIds: string[]) => Promise<number>
+  negotiateBids: (eventId: string) => Promise<number>
   /** Sends lines billed above Iris's clock back to the agency for a credit, or accepts them as billed. */
   decideBilling: (id: string, decision: "send_back" | "accept", note?: string) => Promise<boolean>
   /** The agency credits what Compass sent back. Resolves to the amount credited. */
@@ -288,6 +291,7 @@ export const useStore = create<StoreState>()((set, get) => {
     scheduleReport: async (id, schedule) => (await send("scheduleReport", { id, schedule })) !== undefined,
     sendReport: async (id, recipients) => (await send("sendReport", { id, recipients })) ?? 0,
     onboardUnit: async (input) => send("onboardUnit", input),
+    importUnits: async (units) => send("importUnits", { units }),
     onboardAgency: async (input) => send("onboardAgency", input),
 
     signOut: async () => {
@@ -321,7 +325,6 @@ export const useStore = create<StoreState>()((set, get) => {
     releasePro: async (groupId, slotId) => void (await send("releasePro", { groupId, slotId })),
     markNoShow: async (groupId, slotId) => void (await send("markNoShow", { groupId, slotId })),
     moveToRole: async (input) => send("moveToRole", input),
-    setAutoSubmit: async (supplierId, enabled) => send("setAutoSubmit", { supplierId, enabled }),
     setRoster: async (buyerId, proIds, status) => void (await send("setRoster", { buyerId, proIds, status })),
     approveTimesheets: async (ids, reason) => send("approveTimesheets", { ids, reason }),
     correctTimesheet: async (id, times, reason) => send("correctTimesheet", { id, ...times, reason }),
@@ -330,6 +333,8 @@ export const useStore = create<StoreState>()((set, get) => {
     withdrawTimesheets: async (ids) => (await send("withdrawTimesheets", { ids })) ?? 0,
     editTimesheet: async (id, times, note) => (await send("editTimesheet", { id, ...times, note })) !== undefined,
     removeTimesheet: async (id, reason) => (await send("removeTimesheet", { id, reason })) !== undefined,
+    addExpense: async (timesheetId, kind, amount, note) => (await send("addExpense", { timesheetId, kind, amount, note })) !== undefined,
+    removeExpense: async (timesheetId, expenseId) => (await send("removeExpense", { timesheetId, expenseId })) !== undefined,
     setTips: async (entries) => void (await send("setTips", { entries })),
     createInvoiceGroup: async (name, invoiceIds) => (await send("createInvoiceGroup", { name, invoiceIds })) ?? "",
     removeFromGroup: async (invoiceId) => void (await send("removeFromGroup", { invoiceId })),
@@ -342,6 +347,7 @@ export const useStore = create<StoreState>()((set, get) => {
     submitBid: async (eventId, lines, note) => send("submitBid", { eventId, lines, note }),
     counterBid: async (eventId, supplierId, lineId, ask, note) => (await send("counterBid", { eventId, supplierId, lineId, ask, note })) !== undefined,
     approveBids: async (eventId, supplierIds) => (await send("approveBids", { eventId, supplierIds })) ?? 0,
+    negotiateBids: async (eventId) => (await send("negotiateBids", { eventId })) ?? 0,
     decideBilling: async (id, decision, note) => (await send("decideBilling", { id, decision, note })) !== undefined,
     creditInvoice: async (id) => send("creditInvoice", { id }),
     closeWeekNow: async () => (await send("closeWeekNow", {} as never)) ?? [],
