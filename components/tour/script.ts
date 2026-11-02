@@ -76,7 +76,7 @@ export interface TourStep {
   back?: string
   /** The step that sets this one up, like the question whose answer it acts on. Played for the player when they jump here, with whatever it needs in turn. */
   needs?: string
-  /** Starts from an empty chat, so the answer it waits for is the one the player asks for. */
+  /** Starts from an empty chat, so the answer it waits for is the one the player asks for, or Home shows its briefing. */
   startsChat?: boolean
   /** Acts on a reply in the bottom-right Agent Chat, so arriving here opens it. */
   inChat?: boolean
@@ -569,6 +569,14 @@ const splitHref = (ctx: TourContext) => {
   return m ? `/timesheets?ts=${m.t.id}` : "/timesheets"
 }
 
+/** What the split step is about: the move dialog, the sheet's Split by role, or the worker's row. */
+const splitTarget = (ctx: TourContext) => {
+  if (one(MOVE)) return one(MOVE)
+  if (one(SHEET)) return one('[data-tour="split-role"]')
+  const m = movable(ctx.data)
+  return m && one(`tr[data-row-id="${m.t.id}"]`)
+}
+
 /** Picks the role the step names, or else any other role the worker can move to. */
 const pickRole = async (ctx: TourContext) => {
   const m = movable(ctx.data)
@@ -594,6 +602,7 @@ const tourWeek = (data: DemoData) => {
 const GROUP = '[data-tour="group-detail"]'
 const ACCRUALS = '[data-tour="accruals"]'
 const ACCRUE_TAB = '[role="tab"][data-value="accrue"]'
+const PREDICTIONS = '[data-tour="predictions"]'
 
 /** Where Iris's latest answer links to its report. */
 const reportLink = (ctx: TourContext) => {
@@ -770,6 +779,14 @@ export const SCRIPT: TourItem[] = [
             ? "Click Request workers by name, and pick two"
             : `Click ${one('[data-tour="booking-post"]')?.textContent?.trim() || "Post"}`,
     targets: () => (!one(DISPATCH) ? [one('[data-tour="booking-review"]')] : prosPicked() ? [one('[data-tour="booking-post"]'), one(DISPATCH)] : [one(DISPATCH)]),
+    clicks: () =>
+      !one(DISPATCH)
+        ? one('[data-tour="booking-review"]')
+        : !oneAgency()
+          ? one(AGENCY_TAB)
+          : !prosPicked()
+            ? (one(`${DISPATCH} [data-tour="request-workers"]`) ?? one(DISPATCH))
+            : one('[data-tour="booking-post"]'),
     placement: "left",
     done: (ctx) => !!requestedOrder(ctx),
     success: (ctx) => {
@@ -983,12 +1000,8 @@ export const SCRIPT: TourItem[] = [
       return m ? `${m.pro.firstName} went from ${position(m.t.positionId).name.toLowerCase()} to ${position(m.card.positionId).name.toLowerCase()} partway through.` : undefined
     },
     action: (ctx) => (one(MOVE) ? "Pick a role and a time, then Move" : one(SHEET) ? "Click Split by role" : `Open ${sheetOwner(ctx, movable(ctx.data)?.t)}`),
-    targets: (ctx) => {
-      if (one(MOVE)) return [one(MOVE)]
-      if (one(SHEET)) return [one('[data-tour="split-role"]')]
-      const m = movable(ctx.data)
-      return [m && one(`tr[data-row-id="${m.t.id}"]`)]
-    },
+    targets: (ctx) => [splitTarget(ctx)],
+    clicks: (ctx) => (one(MOVE) ? one('[data-tour="move-submit"]') : splitTarget(ctx)),
     placement: "left",
     anchor: () => (one(MOVE) ? undefined : one(SHEET)),
     done: (ctx) => !!movedSince(ctx),
@@ -1209,6 +1222,26 @@ export const SCRIPT: TourItem[] = [
     back: "ask-report",
     needs: "ask-report",
     skip: (ctx, api) => api.push(reportLink(ctx) ?? "/reports"),
+  },
+  {
+    kind: "step",
+    id: "forecast",
+    chapter: "reporting",
+    label: "See the forecast",
+    wsId: COMPASS,
+    path: /^\/$/,
+    href: () => "/",
+    title: "What Iris expects next",
+    body: "A location whose last week ran above its normal week, and shifts in the next three days likely to start under 80% filled.",
+    targets: () => [one(PREDICTIONS)],
+    clicks: () => null,
+    placement: "top",
+    startsChat: true,
+    skip: async (_, api) => {
+      useAgentThreads.getState().clear(COMPASS)
+      api.push("/")
+      await until(() => one(PREDICTIONS), 8000)
+    },
   },
 
   /* ------------------------------ 7. Procurement ----------------------------- */
