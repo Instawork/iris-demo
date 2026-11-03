@@ -1,6 +1,6 @@
 import { minutesOf, paidHours, spanMinutes, weekEndISO, weekStartISO } from "@/lib/dates"
 import { round2 } from "@/lib/format"
-import type { BilledTimes, ClockRecord, ExpenseKind, RoleMove, Timesheet, TimesheetAction, TimesheetChange, TimesheetStatus } from "@/lib/types"
+import type { BilledTimes, ClockRecord, DemoData, ExpenseKind, RoleMove, Timesheet, TimesheetAction, TimesheetChange, TimesheetStatus } from "@/lib/types"
 
 /**
  * Timesheet rules shared by the server and the browser: paid hours, the four-hour minimum, overtime, and the checks
@@ -83,6 +83,10 @@ export const readyToSubmit = (t: Timesheet, others: Timesheet[] = []) =>
 export const withAgency = (t: Timesheet) => t.status === "draft" || t.status === "rejected"
 
 export const canEditBilled = (t: Timesheet) => t.status === "draft" || t.status === "rejected"
+
+/** Hours a venue can tip on: worked, sent by the agency, and not on an invoice already closed. */
+export const tippable = (data: Pick<DemoData, "invoices">, t: Timesheet) =>
+  t.status !== "removed" && !!t.clockIn && !!t.clockOut && !withAgency(t) && (!t.invoiceId || data.invoices.some((i) => i.id === t.invoiceId && i.status === "open"))
 
 /** A work week closes the day after it ends; its approved hours then go on the agency's invoice for that week. */
 export const weekClosed = (date: string, today: string) => weekEndISO(date) < today
@@ -321,4 +325,15 @@ export function withOvertime(timesheets: Timesheet[], keys?: Set<string>): Times
     const next = t.status === "removed" ? 0 : ot.get(t.id)
     return next === undefined || next === t.otHours ? t : { ...t, otHours: next }
   })
+}
+
+/** Each worker's share: the same amount each, or the pool by hours with the last cent on the longest shift. */
+export function shareTips(sheets: Timesheet[], amount: number, each: boolean) {
+  if (each) return sheets.map((t) => ({ timesheetId: t.id, tips: amount }))
+  const hours = sheets.reduce((s, t) => s + t.hours, 0)
+  if (!hours) return []
+  const entries = sheets.map((t) => ({ timesheetId: t.id, tips: round2((amount * t.hours) / hours) }))
+  const longest = sheets.reduce((a, b) => (b.hours > a.hours ? b : a))
+  const short = round2(amount - entries.reduce((s, e) => s + e.tips, 0))
+  return entries.map((e) => (e.timesheetId === longest.id ? { ...e, tips: round2(e.tips + short) } : e))
 }
