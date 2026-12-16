@@ -1,7 +1,7 @@
 run = "npm install && npm run dev"
 entrypoint = "app/(app)/page.tsx"
 hidden = [".next", "node_modules"]
-modules = ["nodejs-20", "web", "postgresql-16"]
+modules = ["web", "postgresql-16", "python-base-3.13", "nodejs-24"]
 
 [nix]
 channel = "stable-25_05"
@@ -10,8 +10,8 @@ channel = "stable-25_05"
 PORT = "3000"
 
 [deployment]
-build = ["sh", "-c", "npm ci && npm run build"]
-run = ["sh", "-c", "npm start"]
+build = ["sh", "-c", "npm ci && npm run build:compass"]
+run = ["sh", "-c", "npm run start:compass"]
 deploymentTarget = "cloudrun"
 
 [[ports]]
