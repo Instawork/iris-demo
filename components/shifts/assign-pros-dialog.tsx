@@ -82,6 +82,7 @@ export function AssignProsDialog({ group, open, onOpenChange }: { group: ShiftGr
                 disabled={disabled}
                 onClick={() => toggle(pro.id)}
                 data-tour="assign-row"
+                data-worker={`${pro.firstName} ${pro.lastName}`}
                 data-ready={reason ? undefined : ""}
                 className={cn(
                   "flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left transition-colors",

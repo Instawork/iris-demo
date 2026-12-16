@@ -14,6 +14,7 @@ import { useData, useWorkspace } from "@/hooks/use-app"
 import { useTheme } from "@/hooks/use-theme"
 import { useTour } from "@/hooks/use-tour"
 import { useUi } from "@/hooks/use-ui"
+import { compassDemo } from "@/lib/demo-mode"
 import { findSupplier, position } from "@/lib/reference"
 import { reportPages } from "@/lib/reports"
 import { cn } from "@/lib/utils"
@@ -132,7 +133,7 @@ export function Topbar({ scrolled }: { scrolled: boolean }) {
               <span className="hidden lg:inline">Guided tour</span>
             </Button>
           </TooltipTrigger>
-          <TooltipContent side="bottom">A 5-minute walkthrough of Iris</TooltipContent>
+          <TooltipContent side="bottom">{compassDemo ? "Open the four-part demo agenda" : "A 5-minute walkthrough of Iris"}</TooltipContent>
         </Tooltip>
         <ThemeToggle />
         <Tooltip>

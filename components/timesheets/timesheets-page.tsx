@@ -25,6 +25,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { useData, useWorkspace } from "@/hooks/use-app"
 import { downloadCsv, exportName, toCsv } from "@/lib/csv"
 import { addDaysISO, formatDateShort, formatDay, todayISO, weekEndISO, weekStartISO } from "@/lib/dates"
+import { compassDemo } from "@/lib/demo-mode"
 import { fullName, money, plural, round2 } from "@/lib/format"
 import { inScope } from "@/lib/metrics"
 import { LOCATIONS, SUPPLIERS, location, position, supplier } from "@/lib/reference"
@@ -323,7 +324,22 @@ export function TimesheetsPage() {
       sortValue: (t) => t.tips,
       cell: (t) => (kind === "buyer" && tipsOpen(t) ? <TipCell t={t} /> : t.tips ? <span className="tabular">{money(t.tips)}</span> : null),
     }),
-    { id: "amount", header: "Amount", align: "right", sortValue: (t) => timesheetAmount(t), cell: (t) => <span className="font-medium tabular">{money(timesheetAmount(t))}</span> },
+    {
+      id: "amount",
+      header: "Amount",
+      align: "right",
+      sortValue: (t) => timesheetAmount(t),
+      cell: (t) => (
+        <>
+          <span className="font-medium tabular">{money(timesheetAmount(t))}</span>
+          {compassDemo && kind === "buyer" && !!t.expenses?.length && (
+            <span className="block text-caption-1 text-faded tabular">
+              Incl. {money(expensesOf(t))} {t.expenses.length === 1 ? EXPENSE_LABEL[t.expenses[0].kind].toLowerCase() : "expenses"}
+            </span>
+          )}
+        </>
+      ),
+    },
     {
       id: "checks",
       header: "Iris check",
@@ -392,7 +408,7 @@ export function TimesheetsPage() {
         description={DESCRIPTION[kind]}
         actions={
           <>
-            {kind === "supplier" && ws.supplierId && (
+            {!compassDemo && kind === "supplier" && ws.supplierId && (
               <Button variant="outline" className="h-9 gap-1.5 rounded-lg text-body-3" onClick={() => setScanning(true)} data-tour="scan-sheet-open">
                 <ScanLine className="size-4" /> Scan a sign-in sheet
               </Button>
@@ -578,7 +594,7 @@ export function TimesheetsPage() {
         }}
       />
       <TimesheetSheet id={openId} onOpenChange={(o) => !o && setParams({ ts: undefined })} />
-      {ws.supplierId && <ScanSheetDialog supplierId={ws.supplierId} open={scanning} onOpenChange={setScanning} />}
+      {!compassDemo && ws.supplierId && <ScanSheetDialog supplierId={ws.supplierId} open={scanning} onOpenChange={setScanning} />}
     </>
   )
 }

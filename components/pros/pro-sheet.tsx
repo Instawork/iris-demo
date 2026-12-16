@@ -13,6 +13,8 @@ import { ComplianceBadge, OnboardingLabel, Rating } from "@/components/pros/pro-
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { useData, useWorkspace } from "@/hooks/use-app"
+import { useTour } from "@/hooks/use-tour"
+import { compassDemo } from "@/lib/demo-mode"
 import { fullName, plural } from "@/lib/format"
 import { proStats } from "@/lib/metrics"
 import { complianceOf, onboardingOf, proProfile } from "@/lib/pro-profile"
@@ -89,7 +91,10 @@ function ProfileBody({ pro }: { pro: Pro }) {
     [data.reviews, pro.id, buyerId],
   )
   const sections = SECTIONS.filter((s) => s.kinds.includes(ws.kind))
-  const [section, setSection] = useState<Section>(() => (compliance.issues.length ? "documents" : "resume"))
+  const [section, setSection] = useState<Section>(() => {
+    const guidedReview = compassDemo && useTour.getState().active && ws.id === "ws-metro" && pro.compliance.foodHandler?.verification?.file
+    return compliance.issues.length || guidedReview ? "documents" : "resume"
+  })
   const [composing, setComposing] = useState(false)
 
   return (

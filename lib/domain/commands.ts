@@ -1,12 +1,13 @@
 import { planImport } from "@/lib/csv"
 import { canWork } from "@/lib/compliance"
 import { addDaysISO, formatClockShort, hhmmFromMinutes, paidHours, spanMinutes, todayISO, wallClock, weekStartISO } from "@/lib/dates"
+import { compassDemo } from "@/lib/demo-mode"
 import { budgetCheck, releasePlan } from "@/lib/domain/budget"
 import { eligiblePros, event, joinNames, merge, notifiedSuppliers, offerKey, placeRequested, type BookingInput, type Patch, type RateCardInput } from "@/lib/domain/core"
 import { creditSentBack, invoiceApproved, issueOpen, rebuildLines, withTips } from "@/lib/domain/invoicing"
 import { releaseSummary } from "@/lib/domain/order"
 import { billFrom, fullName, markupFrom, money, round2 } from "@/lib/format"
-import { ANOMALY_THRESHOLD, awaitingApproval, billingFindings, canCredit, groupPhase, invoiceBenchmark, isOpenTo } from "@/lib/metrics"
+import { ANOMALY_THRESHOLD, approvalChecks, awaitingApproval, billingFindings, canCredit, groupPhase, invoiceBenchmark, isOpenTo, rateCardOf } from "@/lib/metrics"
 import {
   BUYERS,
   LOCATIONS,
@@ -33,7 +34,7 @@ import { rateChanges } from "@/lib/rate-log"
 import { cleanSpec } from "@/lib/reports"
 import { CATEGORY, IRIS, activeCard, bidLine, counterPlan, decided, eventLines, fiscalYear, latestBid, nextNumber, offeredTerms, openCounters, pct, responded } from "@/lib/sourcing"
 import { generateDemoData, importedRoster } from "@/lib/seed"
-import { EXPENSE_KINDS, EXPENSE_LABEL, EXPENSE_MAX, billedOf, canEditBilled, canExpense, change, duringShift, hoursFor, overtimeKey, partAt, nextExpenseId, rateOpen, splitForMove, timesheetChecks, withAgency, withOvertime } from "@/lib/timesheets"
+import { EXPENSE_KINDS, EXPENSE_LABEL, EXPENSE_MAX, billedOf, canEditBilled, canExpense, change, duringShift, hoursFor, overtimeKey, partAt, nextExpenseId, rateOpen, splitForMove, withAgency, withOvertime } from "@/lib/timesheets"
 import { checkDocument, expiryFor } from "@/lib/verification"
 import type {
   ApprovalRequest,
@@ -641,7 +642,7 @@ function checksFor(data: DemoData, rows: Timesheet[]) {
   const pros = new Set(rows.map((t) => t.proId))
   const theirs = new Map<string, Timesheet[]>()
   for (const t of data.timesheets) if (pros.has(t.proId)) theirs.set(t.proId, [...(theirs.get(t.proId) ?? []), t])
-  return new Map(rows.map((t) => [t.id, timesheetChecks(t, theirs.get(t.proId))]))
+  return new Map(rows.map((t) => [t.id, approvalChecks(data, t, theirs.get(t.proId))]))
 }
 
 const billedTimes = (input: { clockIn?: unknown; clockOut?: unknown; breakMins?: unknown }) => {
@@ -732,6 +733,7 @@ function correctTimesheet(
   const t = timesheetOf(data, input?.id)
   if (!buysSheet(ctx.ws, t)) forbid("Only the buyer can correct these hours.")
   if (t.status !== "pending_approval") fail("Only timesheets waiting for approval can be corrected.")
+  if (approvalChecks(data, t).some((check) => check.id === "above_card")) fail("Resolve the above-card rate before correcting and approving hours.")
   const times = billedTimes(input)
   const reason = str(input.reason, "A reason", 300)
   const hours = hoursFor(times.clockIn, times.clockOut, times.breakMins, t.sentHome)
@@ -868,6 +870,12 @@ function setTimesheetRate(data: DemoData, ctx: CommandContext, input: { id: stri
   if (!rateOpen(data, t)) fail("This timesheet is already invoiced.")
   const billRate = round2(Number(input?.billRate))
   if (!(billRate >= 7.25 && billRate <= 500)) fail("The bill rate has to sit between $7.25 and $500.")
+  if (compassDemo) {
+    const card = rateCardOf(data, t.supplierId, t.locationId, t.positionId)
+    if (agency || t.status !== "pending_approval" || card?.billRate !== billRate || t.billRate <= billRate) {
+      fail("Only the buyer can return a pending, above-card charge to its current rate card.")
+    }
+  }
   if (billRate === t.billRate) return done(data, null)
   const pro = data.pros.find((p) => p.id === t.proId)
   const name = pro ? fullName(pro) : "a worker"

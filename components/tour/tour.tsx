@@ -3,7 +3,7 @@
 import { AnimatePresence, motion } from "motion/react"
 import { useRouter } from "next/navigation"
 import { ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight, MousePointerClick, RotateCcw, WandSparkles, X } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { toast } from "sonner"
 
 import { CHAT_COMPOSER_ID } from "@/components/agent/agent-chat"
@@ -16,12 +16,16 @@ import {
   SCRIPT,
   STEPS,
   advance,
+  completeRehearsalText,
+  completeRehearsalUpload,
   handedOff,
   indexOf,
   nextClick,
   pilotStopped,
+  renewalStage,
   startOf,
   stopPilot,
+  watchRehearsalStep,
   type ChapterId,
   type Placement,
   type TourApi,
@@ -34,6 +38,7 @@ import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useTour } from "@/hooks/use-tour"
 import { useUi } from "@/hooks/use-ui"
+import { compassDemo } from "@/lib/demo-mode"
 import { workspace } from "@/lib/reference"
 import { commandsInFlight, commandsSent, commandsSettled, useStore } from "@/lib/store"
 import { cn } from "@/lib/utils"
@@ -388,7 +393,7 @@ export function Tour() {
   const index = useTour((s) => s.index)
   const item = active ? SCRIPT[Math.min(index, SCRIPT.length - 1)] : undefined
   useEffect(() => {
-    document.documentElement.toggleAttribute("data-tour-on", active)
+    document.documentElement.toggleAttribute("data-tour-on", active && !compassDemo)
     return () => document.documentElement.removeAttribute("data-tour-on")
   }, [active])
   return (
@@ -420,6 +425,7 @@ let partJump: string | undefined
 
 /** Opens a part's card. Its Continue sets the side and page, so parts can be played in any order. */
 function openPart(chapter: ChapterId) {
+  if (compassDemo) return useTour.getState().go(startOf(chapter))
   clearStage()
   useTour.getState().go(startOf(chapter))
   partJump = useTour.getState().enteredAt
@@ -478,6 +484,72 @@ async function setUpFor(step: TourStep) {
   return run === jumps
 }
 
+function rehearsalDialog(step: TourStep) {
+  if (step.goal !== "expense-saved" && step.goal !== "headcount-saved" && step.goal !== "worker-assigned") return
+  const previous = SCRIPT[indexOf(step.id) - 1]
+  if (previous?.kind === "step" && typeof previous.goal === "object") return previous.goal.appears
+}
+
+/** Move the presenter, not the data. Staying on the same URL preserves open forms and dialogs. */
+async function navigateManual(index: number, push: (href: string) => void, finish?: "done" | "skipped") {
+  const tour = useTour.getState()
+  const current = SCRIPT[tour.index]
+  let item = SCRIPT[index]
+  if (!item || !tour.active) return
+  const run = ++jumps
+  const stillHere = () => run === jumps && useTour.getState().active && useTour.getState().index === tour.index && useTour.getState().enteredAt === tour.enteredAt
+  if (commandsInFlight()) await commandsSettled()
+  if (!stillHere()) return
+  if (item.kind === "step") {
+    const store = useStore.getState()
+    if (store.workspaceId !== item.wsId) await store.setWorkspace(item.wsId)
+    if (!stillHere() || useStore.getState().workspaceId !== item.wsId) return
+    if (current.kind === "intro" || (current.kind === "chapter" && item.goal === "draft-ready")) tour.rebase(baseNow())
+    // The booking saves before the chat posts its link. A quick Next should still open that booking.
+    if (current.id === "shifts-1" && item.id === "shifts-2") {
+      const until = performance.now() + 2500
+      while (stillHere() && useAgentThreads.getState().thinking[item.wsId] && performance.now() < until) {
+        await new Promise((resolve) => window.setTimeout(resolve, 50))
+      }
+      if (!stillHere()) return
+    }
+    const ctx = contextNow()
+    // A jump can't manufacture an open dialog, an unsent draft or a report answer.
+    if (!finish && !(current.kind === "step" && index === tour.index + 1)) {
+      const dialog = rehearsalDialog(item)
+      if (dialog && !document.querySelector(dialog)) index--
+      if (item.goal === "shift-posted" && !ctx.thread.some((m) => m.actions?.some((a) => a.kind === "create-shift"))) index--
+      if (item.goal === "report-opened" && !document.querySelector('[data-tour="agent-link"][href^="/reports/spend"]')) index--
+      item = SCRIPT[index]
+      if (item.kind !== "step") return
+    }
+    let href = item.href(ctx)
+    if (item.chapter === "extras" && href === "/timesheets") {
+      toast("The night game has no editable timesheets. Reset demo data to rehearse tips and expenses.")
+      return openPart("workers")
+    }
+    if (item.chapter === "workers" && index < indexOf("workers-2") && href.startsWith("/professionals")) {
+      index = indexOf("workers-2")
+      href = byId("workers-2")!.href(ctx)
+    }
+    if ((item.id === "shifts-2" || item.id === "shifts-3") && href === "/") {
+      if (finish) {
+        toast("Choose Create and send first. To skip this example, use the right arrow.")
+        return
+      }
+      if (current.id === "shifts-1") return openPart("timesheets")
+      index = indexOf(ctx.thread.some((m) => m.actions?.some((a) => a.kind === "create-shift")) ? "shifts-1" : "shifts-0")
+    }
+    if (`${window.location.pathname}${window.location.search}` !== href) {
+      push(href)
+      await arrivedAt(href)
+    }
+  }
+  if (!stillHere()) return
+  if (finish && index === tour.index + 1) tour.finish(current.id, finish)
+  else tour.go(index)
+}
+
 /**
  * Moves the tour to any step, back or ahead. Whatever is open closes, the data goes back to how it was when the step
  * began, the page and side follow, and the step judges only what's done from here on. A step that acts on an earlier
@@ -486,6 +558,7 @@ async function setUpFor(step: TourStep) {
 async function jumpTo(index: number, push: (href: string) => void) {
   const item = SCRIPT[index]
   if (!item) return
+  if (compassDemo) return navigateManual(index, push)
   clearStage()
   partJump = undefined
   if (item.kind !== "step") {
@@ -520,7 +593,7 @@ async function jumpTo(index: number, push: (href: string) => void) {
     for (const need of setUp) {
       if (useTour.getState().enteredAt !== at) break
       if (need.inChat) for (let t = 0; t < 40 && !document.querySelector('[data-tour="agent-plan"]'); t++) await new Promise((resolve) => window.setTimeout(resolve, 50))
-      await need.skip(contextNow(), { push, remember: (patch) => useTour.getState().remember(patch), now: contextNow })
+      await need.skip?.(contextNow(), { push, remember: (patch) => useTour.getState().remember(patch), now: contextNow })
     }
     // What the set-up saved can still be on its way; the step begins once it has all landed.
     await new Promise((resolve) => window.setTimeout(resolve, 150))
@@ -573,6 +646,9 @@ function StepScreen({ step }: { step: TourStep }) {
   const leaving = useRef<string>(undefined)
   const vp = useViewport()
   const [cardRef, cardSize] = useSize<HTMLDivElement>()
+  const completed = useEffectEvent((index: number) => {
+    void navigateManual(index + 1, router.push, "done")
+  })
 
   useEffect(() => {
     let raf = 0
@@ -594,6 +670,11 @@ function StepScreen({ step }: { step: TourStep }) {
     let shownAt: string | undefined
     let movedOn = false
     const visit = useTour.getState().enteredAt
+    const navigation = jumps
+    const progress = compassDemo && watchRehearsalStep(step, contextNow())
+    const dialogSelector = progress && rehearsalDialog(step)
+    const opened = dialogSelector && document.querySelector(dialogSelector)
+    if (progress) sentBefore = commandsSent()
     const moveOn = () => {
       if (movedOn) return
       movedOn = true
@@ -602,6 +683,8 @@ function StepScreen({ step }: { step: TourStep }) {
     let open: (Spot & { cost: number }) | undefined
     let dialog: Element | undefined
     let aim: Element | undefined
+    let revealed: Element | undefined
+    let revealedStage: string | undefined
     /**
      * Where the card goes for these boxes. The page is read again at most every 200ms, as the card follows each frame.
      * A card with nothing to point at on screen stays where it stood. Once done, or with no room beside what it points
@@ -651,14 +734,52 @@ function StepScreen({ step }: { step: TourStep }) {
     const follow = (t: number) => {
       const ctx = contextNow()
       const modal = topModal()
-      const els = step.targets(ctx).filter((el): el is Element => !!el && el.getClientRects().length > 0 && (!modal || modal.contains(el)))
+      const copy = step.goal === "food-handler" ? renewalStage(ctx) ?? "" : ""
+      let els = step.targets(ctx).filter((el): el is Element => !!el && el.getClientRects().length > 0 && (!modal || modal.contains(el)))
+      if (compassDemo) {
+        // A filter or dialog can replace the target without changing the page.
+        const first = step.goal === "food-handler"
+          ? els[0]?.querySelector('[data-tour="cert-upload"], [data-tour="verification-record"]') ?? els[0]
+          : els[0]
+        if (first && (first !== revealed || copy !== revealedStage)) {
+          revealed = first
+          revealedStage = copy
+          if (!inView(first)) first.scrollIntoView({ block: first.clientHeight > window.innerHeight / 2 ? "start" : "center", behavior: "smooth" })
+        }
+        const visible = els.filter((el) => onScreen(boxOf(el), window.innerWidth, window.innerHeight))
+        const target = visible.find((el) => el.matches('[data-tour="assign-submit"], [data-tour="save-headcount"], [data-tour="bulk-expense"], [data-tour="bulk-expense-save"]')) ??
+          visible.find((el) => el.contains(document.activeElement)) ?? visible[0]
+        if (!target) {
+          const spot = held ?? { x: 16, y: Math.max(ceiling(), window.innerHeight - (cardRef.current?.offsetHeight || 220) - 16) }
+          update({ mode: "pending", spot: { x: spot.x, y: spot.y } })
+          return
+        }
+        els = [target, ...visible.filter((el) => el !== target)]
+      }
       const spot = spotFor(els, undefined, ctx, t)
-      update(els.length ? { mode: "ready", boxes: els.map(boxOf), modal: !!modal, copy: "", spot } : { mode: "pending", spot })
+      update(els.length ? { mode: "ready", boxes: els.map(boxOf), modal: !!modal, copy, spot } : { mode: "pending", spot })
     }
 
     const tick = () => {
       const t = performance.now()
       ranAt = t
+      if (compassDemo) {
+        if (progress && !finished && navigation === jumps && t - checkedAt > 80 && !commandsInFlight()) {
+          checkedAt = t
+          const tour = useTour.getState()
+          if (tour.active && tour.enteredAt === visit && SCRIPT[tour.index] === step) {
+            if (progress(contextNow(), commandsSent() > sentBefore)) {
+              finished = true
+              completed(tour.index)
+            } else if (opened && (!opened.isConnected || opened.getAttribute("data-state") === "closed")) {
+              // The dialog was dismissed without a successful save. Point back to its opener.
+              finished = true
+              tour.go(tour.index - 1)
+            }
+          }
+        }
+        return follow(t)
+      }
       if (finished) {
         if (celebrating) follow(t)
         return
@@ -744,21 +865,23 @@ function StepScreen({ step }: { step: TourStep }) {
       cancelAnimationFrame(raf)
       window.clearInterval(fallback)
       document.querySelectorAll("[data-tour-target]").forEach((el) => el.removeAttribute("data-tour-target"))
-      stopPilot()
+      if (!compassDemo) stopPilot()
     }
-  }, [step, router, cardRef, enteredAt])
+  }, [step, cardRef, enteredAt])
 
   const ctx = contextNow()
   const mine = view.step === step.id
   const mode = mine ? view.view.mode : "pending"
   const party = celebrate?.step === step.id && celebrate.at === enteredAt ? celebrate : undefined
   const done = party?.message
-  const showCard = mode === "ready" || mode === "lost" || mode === "preparing" || !!party
   const pos = (mine ? spotOf(view.view) : undefined) ?? place(undefined, cardSize, step.placement, vp.w, vp.h) ?? centered(cardSize, vp.w, vp.h)
+  const coversDocument = step.goal === "food-handler" && mine && view.view.mode === "ready" && overlap({ ...pos, ...cardSize }, view.view.boxes[0]) > 0
+  const showCard = compassDemo ? !coversDocument : mode === "ready" || mode === "lost" || mode === "preparing" || !!party
 
   const api: TourApi = { push: (href) => router.push(href), remember: (patch) => useTour.getState().remember(patch), now: contextNow }
   /** Moves on to the next step once the page the step sends the player to has loaded, so that step starts there. */
   const finish = async (how: "done" | "skipped") => {
+    if (compassDemo) return navigateManual(indexOf(step.id) + 1, router.push, how)
     const at = useTour.getState().enteredAt
     if (leaving.current === at) return
     leaving.current = at
@@ -788,7 +911,7 @@ function StepScreen({ step }: { step: TourStep }) {
   const visit = enteredAt
   const flying = piloting?.visit === visit
   const handoff = mine && mode === "ready" ? handedOff() : undefined
-  const canAdvance = mode === "ready" && (!!handoff || !!step.fill?.when(ctx) || !!nextClick(step, ctx))
+  const canAdvance = !compassDemo && mode === "ready" && (!!handoff || !!step.fill?.when(ctx) || !!nextClick(step, ctx))
   const act = async () => {
     setPiloting({ visit, filling: !handedOff() && !!step.fill?.when(contextNow()) })
     try {
@@ -802,7 +925,7 @@ function StepScreen({ step }: { step: TourStep }) {
   const skip = async () => {
     setPiloting({ visit, filling: false })
     try {
-      await step.skip(contextNow(), api)
+      await step.skip?.(contextNow(), api)
       // The server confirms what was done a moment later. Give the step that long to notice and show its success.
       const until = performance.now() + (step.done ? 3000 : 300)
       while (performance.now() < until && closing.current !== visit && useTour.getState().enteredAt === visit) await new Promise((resolve) => window.setTimeout(resolve, 100))
@@ -847,6 +970,29 @@ function StepScreen({ step }: { step: TourStep }) {
     keys.current = { back: () => jump(back), ahead, primary, holdsEnter, chapter: step.chapter }
   })
   useEffect(() => {
+    const upload = step.goal === "food-handler"
+    if (!compassDemo || (!upload && step.chapter !== "rates" && step.chapter !== "extras" && !step.example)) return
+    const complete = (e: KeyboardEvent) => {
+      if (e.key !== "Tab" || e.defaultPrevented || e.repeat || e.isComposing || e.metaKey || e.altKey || e.ctrlKey || e.shiftKey) return
+      const tour = useTour.getState()
+      const modal = topModal()
+      if (!tour.active || SCRIPT[tour.index] !== step || document.querySelector('[role="listbox"], [role="menu"]')) return
+      if (upload) {
+        if (!modal || document.querySelector("[data-tour-layer] [data-tour-part]")) return
+        if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"]')) return
+        if (completeRehearsalUpload(step, contextNow(), modal)) e.preventDefault()
+        return
+      }
+      if (modal && !(step.goal === "expense-saved" && modal.matches('[data-tour="bulk-expense-dialog"]'))) return
+      if (!completeRehearsalText(step, contextNow())) return
+      e.preventDefault()
+      window.removeEventListener("keydown", complete, upload)
+    }
+    window.addEventListener("keydown", complete, upload)
+    return () => window.removeEventListener("keydown", complete, upload)
+  }, [step, enteredAt])
+  useEffect(() => {
+    if (compassDemo) return
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Enter") {
         if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.isComposing || ownsEnter(e.target) || !keys.current.holdsEnter) return
@@ -876,6 +1022,7 @@ function StepScreen({ step }: { step: TourStep }) {
       <motion.div
         ref={cardRef}
         data-tour-layer
+        inert={coversDocument}
         onPointerDown={stop}
         className="fixed top-0 left-0 z-[60] w-[340px] max-w-[calc(100vw-24px)]"
         initial={{ opacity: 0, x: pos.x, y: pos.y + 10 }}
@@ -896,7 +1043,12 @@ function StepScreen({ step }: { step: TourStep }) {
           canBack={back !== undefined}
           again={again}
           onNext={() => void finish("done")}
-          onAdvance={() => void act()}
+          onAdvance={() => {
+            if (step.goal !== "food-handler") return void act()
+            const modal = topModal()
+            if (!modal || !ctx.params.has("pro")) return jump(indexOf(step.id))
+            completeRehearsalUpload(step, contextNow(), modal)
+          }}
           onSkip={() => void skip()}
           onBack={() => jump(back)}
           onAhead={ahead}
@@ -1006,6 +1158,9 @@ function StepCard({
   const example = step.example?.(ctx)
   const lost = mode === "lost"
   const preparing = mode === "preparing"
+  const renewal = step.goal === "food-handler" ? renewalStage(ctx) : undefined
+  const uploading = renewal === "uploading" || renewal === "reading" || renewal === "verifying"
+  const talkingPoint = !step.goal || step.goal === "concert-opened" || step.goal === "sheet-closed" || step.goal === "profile-closed" || renewal === "done"
   const [parts, setParts] = useState(false)
   const played = useTour((s) => s.done)
 
@@ -1106,12 +1261,16 @@ function StepCard({
             <ChevronLeft className="size-4" />
           </StepArrow>
           <PartBars chapter={step.chapter} stepId={step.id} onStep={(s) => s.id !== step.id && onJump(indexOf(s.id))} />
-          <StepArrow label={done ? "Next" : "Skip to the next step"} onClick={onAhead}>
+          <StepArrow label={done ? "Next" : "Skip to the next step"} disabled={uploading} onClick={onAhead}>
             <ChevronRight className="size-4" />
           </StepArrow>
         </span>
         <span className="ml-auto flex items-center gap-1">
-          {flying || preparing ? null : done || (!action && !step.example) ? (
+          {flying || preparing || uploading ? null : step.goal === "food-handler" && (!renewal || renewal === "pick" || renewal === "saved") ? (
+            <CardButton onClick={onAdvance}>
+              {!ctx.params.has("pro") ? "Open record" : renewal === "saved" ? "Replay upload" : "Upload sample"}
+            </CardButton>
+          ) : (compassDemo && talkingPoint) || done || (!action && !step.example) ? (
             <CardButton onClick={onNext}>
               Next <ArrowRight className="size-3.5" />
             </CardButton>
@@ -1271,8 +1430,9 @@ function CardScreen({ item, index }: { item: Exclude<TourItem, TourStep>; index:
 
   const [starting, setStarting] = useState<string>()
 
-  /** Resets the demo and opens the tour at `at`, or at the first part. */
+  /** Only the training player starts with a reset. */
   const start = (at?: number) => {
+    if (compassDemo) return useTour.getState().begin(baseNow(), at ?? 1)
     useAgentThreads.setState({ threads: {} })
     useUi.setState({ welcomeSeen: { buyer: true, supplier: true, compass: true }, agentOpen: false })
     useTour.getState().begin(baseNow(), at)
@@ -1285,9 +1445,20 @@ function CardScreen({ item, index }: { item: Exclude<TourItem, TourStep>; index:
       })
   }
 
+  const enterManual = async (step: TourStep) => {
+    if (starting) return
+    setStarting(step.id)
+    try {
+      await navigateManual(indexOf(step.id), router.push)
+    } finally {
+      setStarting(undefined)
+    }
+  }
+
   /** Starts at a step. The first step of a part starts at its card, which sets the side. */
   const startAt = async (step: TourStep) => {
     if (STEPS.find((s) => s.chapter === step.chapter) === step) return start(startOf(step.chapter))
+    if (compassDemo) return enterManual(step)
     setStarting(step.id)
     start(index)
     await resetting
@@ -1295,6 +1466,11 @@ function CardScreen({ item, index }: { item: Exclude<TourItem, TourStep>; index:
   }
 
   const play = async (chapter: TourChapter) => {
+    if (compassDemo) {
+      const first = SCRIPT[index + 1]
+      if (first?.kind === "step") await enterManual(first)
+      return
+    }
     await resetting
     const jumped = partJump === useTour.getState().enteredAt
     partJump = undefined
@@ -1317,6 +1493,7 @@ function CardScreen({ item, index }: { item: Exclude<TourItem, TourStep>; index:
   /** From a part's card to one of its steps. The first is the card's own Continue. */
   const toStep = async (step: TourStep) => {
     if (item.kind !== "chapter") return
+    if (compassDemo) return enterManual(step)
     if (STEPS.find((s) => s.chapter === step.chapter) === step) return play(item)
     await resetting
     await jumpTo(indexOf(step.id), router.push)
@@ -1337,9 +1514,10 @@ function CardScreen({ item, index }: { item: Exclude<TourItem, TourStep>; index:
     previous.current = before === undefined ? undefined : () => void back()
   })
   useEffect(() => {
-    useUi.getState().setAgentOpen(false)
+    if (!compassDemo) useUi.getState().setAgentOpen(false)
   }, [item.id])
   useEffect(() => {
+    if (compassDemo) return
     const here = item.kind === "chapter" ? item.chapter : undefined
     const onKey = (e: KeyboardEvent) => {
       if (item.kind !== "intro" && !e.repeat) {
@@ -1412,9 +1590,11 @@ function IntroCard({ onStart, onStartAt, starting, onClose }: { onStart: () => v
     <>
       <div className="relative overflow-hidden px-7 pt-7 pb-5">
         <Glow />
+        {compassDemo && <span className="relative text-[12px] font-medium text-muted-foreground">Iris for Compass · Agenda</span>}
         <h2 id="tour-card-title" className="relative font-heading text-[28px] leading-[1.15] font-semibold tracking-tight">
           Guided demo
         </h2>
+        {compassDemo && <p className="relative mt-2 text-body-3 text-muted-foreground">The guide follows your actions. Use Next for talking points.</p>}
       </div>
       <div className="mx-7">
         <PartList busy={starting} onStep={onStartAt} />
@@ -1424,7 +1604,7 @@ function IntroCard({ onStart, onStartAt, starting, onClose }: { onStart: () => v
           Not now
         </Button>
         <Button className="h-9 gap-1.5 rounded-lg px-3.5" onClick={onStart} autoFocus>
-          Play all <ArrowRight className="size-4" />
+          {compassDemo ? "Start tour" : "Play all"} <ArrowRight className="size-4" />
         </Button>
       </div>
     </>
@@ -1450,7 +1630,7 @@ function PartList({
 }) {
   const [open, setOpen] = useState<ChapterId | undefined>(initial)
   return (
-    <ul className={cn("flex flex-col", dark ? "px-2 pt-2" : "divide-y divide-border overflow-hidden rounded-xl border border-border")} aria-label="Parts">
+    <ul className={cn("flex flex-col", dark ? "px-2 pt-2" : "divide-y divide-border overflow-hidden rounded-xl border border-border", compassDemo && "max-h-[calc(100svh-240px)] overflow-y-auto scrollbar-thin")} aria-label="Parts">
       {CHAPTER_ORDER.map((id) => {
         const c = CHAPTERS[id]
         const expanded = open === id
@@ -1502,7 +1682,7 @@ function PartList({
                           <span className={cn("mx-[3px] size-1.5 shrink-0 rounded-full", current ? "bg-brand" : dark ? "bg-background/30" : "bg-foreground/20")} />
                         )}
                         {s.label}
-                        {!dark && (
+                        {!dark && !compassDemo && (
                           <span className={cn("ml-auto items-center gap-1 text-[12.5px] font-medium text-foreground", busy === s.id ? "flex" : "hidden group-hover:flex group-focus-visible:flex")}>
                             {busy === s.id ? "Starting" : "Play"} <ArrowRight className="size-3.5" />
                           </span>

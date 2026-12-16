@@ -1,6 +1,6 @@
 import { formatDateFull } from "@/lib/dates"
 import { fullName } from "@/lib/format"
-import type { Pro, RequirementId } from "@/lib/types"
+import type { Pro, RequirementId, Verification } from "@/lib/types"
 import { readDocument } from "@/lib/verification"
 
 /**
@@ -11,6 +11,23 @@ import { readDocument } from "@/lib/verification"
 export const CERT_TITLE: Partial<Record<RequirementId, string>> = {
   foodHandler: "Food Handler Certificate",
   alcohol: "Responsible Alcohol Server",
+}
+
+const sequence = [["uploading", 1000], ["reading", 1500], ["verifying", 1700]] as const
+export type CertificateProgress = (typeof sequence)[number][0]
+
+/** Keep the panel in charge of timing: the store marks the document complete as soon as verification returns. */
+export async function showSampleRenewal(
+  signal: AbortSignal,
+  show: (phase: CertificateProgress) => void,
+  verify: () => Promise<Pick<Verification, "result" | "reason"> | undefined>,
+) {
+  for (const [phase, duration] of sequence) {
+    if (signal.aborted) return
+    show(phase)
+    await new Promise((resolve) => setTimeout(resolve, duration))
+  }
+  if (!signal.aborted) return verify()
 }
 
 const escape = (s: string) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c] ?? c)

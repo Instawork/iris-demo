@@ -34,6 +34,22 @@ Open <http://localhost:4848> and choose a persona. Set `PORT` to use another por
 
 To act as two people at once, use two browsers (or a private window): each keeps its own session.
 
+### Compass rehearsal
+
+Run `npm run demo:compass` and open <http://127.0.0.1:4850>. This opt-in mode binds to loopback, uses a separate in-memory tenant even if `.env.local` defines `DATABASE_URL`, and leaves the regular demo available via `npm run dev`. Use `IRIS_DEMO_PORT` to override the port.
+
+Sign in as Priya Raman. **Guided tour** covers onboarding, shift creation, timesheets, tips and expenses, compliance, and reporting with Iris Predicts. Choose **Start tour**, or expand a part to select a step. Each part introduces the workspace before you continue. Use **Reset demo data** in the account menu between runs, then reopen **Guided tour**. The reset affects all tabs on this local instance.
+
+The cards follow your actions. **Create and send** opens the shift after Iris confirms the booking. Approving Ana’s corrected hours reopens her history. Use **Next** for talking points, or the arrows and progress bars to navigate. Moving between steps never submits, resets or rewinds data. **×** exits; **Guided tour** in the top bar reopens the agenda.
+
+In Compliance, **Upload sample** shows Keisha’s replacement certificate, the details Iris reads and the simulated issuer check. The preview stays open for discussion. Close the profile or choose **Next** after verification. Returning to the step offers **Replay upload** without overwriting the saved verification. **Attest** moves the guide to Brandon’s saved I-9 record.
+
+At Northside Ballpark, select the crew, add $25 parking to each timesheet and enter a $40 tip for one worker before approving the batch. Back at Compass, review **Iris Predicts**, ask for last week’s spend by agency and open the report to compare it with the 90-day view.
+
+This mode omits bidding and paper scanning. **Rate Cards → Location** uses the same approved agencies as booking. Pending charges above the active card stay out of bulk approvals. **Use card rate** changes that timesheet only; the buyer reviews hours separately. **Workers → Documents** shows the recorded check or attestation, not a live external verification.
+
+Run the rehearsal tests with `NEXT_PUBLIC_COMPASS_DEMO=1 DATABASE_URL='' TZ=America/Chicago npx tsx@4.23.16 --test tests/compass-demo.test.ts`.
+
 ## Verify
 
 ```bash
@@ -61,9 +77,12 @@ The health endpoint is available at `/api/health`.
 
 ## Deployment
 
-Replit configuration is committed in `.replit`. The deployment is Autoscale capped at one machine, because live updates and the scheduler are in-process; when it scales to zero, the next request reloads state from Postgres. Publishing uses a clean install and production build:
+Replit configuration is committed in `.replit`. The deployment is Autoscale capped at one machine, because live updates and the scheduler are in-process. Publishing uses a clean install and the Compass rehearsal build:
 
 ```bash
 npm ci
-npm run build
+npm run build:compass
+npm run start:compass
 ```
+
+The Compass build ignores `DATABASE_URL` and keeps the rehearsal tenant in server memory, so the deployment starts from fresh demo data whenever it scales to zero. To publish the regular Postgres-backed demo instead, set the deployment commands back to `npm run build` and `npm start`.

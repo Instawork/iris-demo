@@ -6,9 +6,11 @@ import { useMemo } from "react"
 import { Tip } from "@/components/common/info-tip"
 import { StatusBadge, type Tone } from "@/components/common/status-badge"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { useData } from "@/hooks/use-app"
 import { formatClock, formatClockShort, formatTimestamp } from "@/lib/dates"
 import { round2 } from "@/lib/format"
-import { STATUS_LABEL, timesheetChecks, type TimesheetCheck } from "@/lib/timesheets"
+import { approvalChecks } from "@/lib/metrics"
+import { STATUS_LABEL, type TimesheetCheck } from "@/lib/timesheets"
 import type { ClockRecord, Invoice, PersonaKind, Timesheet, TimesheetAction, TimesheetChange, TimesheetStatus } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -108,11 +110,12 @@ export function HoursCell({ t }: { t: Timesheet }) {
 
 /** Checks for every timesheet, with each worker's other timesheets in view so a double billing shows. */
 export function useTimesheetChecks(timesheets: Timesheet[]) {
+  const { rateCards } = useData()
   return useMemo(() => {
     const byPro = new Map<string, Timesheet[]>()
     for (const t of timesheets) byPro.set(t.proId, [...(byPro.get(t.proId) ?? []), t])
-    return new Map(timesheets.map((t) => [t.id, t.status === "invoiced" || t.status === "removed" ? [] : timesheetChecks(t, byPro.get(t.proId))]))
-  }, [timesheets])
+    return new Map(timesheets.map((t) => [t.id, t.status === "invoiced" || t.status === "removed" ? [] : approvalChecks({ rateCards }, t, byPro.get(t.proId))]))
+  }, [timesheets, rateCards])
 }
 
 const TIMES = Array.from({ length: 288 }, (_, i) => `${String(Math.floor(i / 12)).padStart(2, "0")}:${String((i % 12) * 5).padStart(2, "0")}`)

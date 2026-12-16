@@ -22,11 +22,19 @@ export interface TourPicks {
   sheetId?: string
 }
 
+/** A presenter-requested upload belongs to one visit only. Never restore it from storage. */
+export interface SampleRenewal {
+  visit: string
+  proId: string
+  replay: boolean
+}
+
 /** Where the guided tour stands. Kept for the tab's session, so a reload picks up the same step. */
 interface TourState extends TourPicks {
   active: boolean
   index: number
   enteredAt: string
+  renewal?: SampleRenewal
   base: TourBase
   /** The base as the demo reset left it, so a step played any time in this run counts as done. */
   start: TourBase
@@ -64,17 +72,18 @@ export const useTour = create<TourState>()(
       begin: (base, index) => set((s) => ({ base, index: index ?? s.index + 1, enteredAt: now() })),
       rebase: (base) => set({ base }),
       restart: (base) => set({ base, start: base, saved: [] }),
-      go: (index) => set({ index, enteredAt: now() }),
+      go: (index) => set({ index, enteredAt: now(), renewal: undefined }),
       finish: (id, how) =>
         set((s) => ({
           index: s.index + 1,
           enteredAt: now(),
+          renewal: undefined,
           done: how === "done" ? [...s.done.filter((x) => x !== id), id] : s.done,
           skipped: how === "skipped" ? [...s.skipped.filter((x) => x !== id), id] : s.skipped,
         })),
       remember: (patch) => set(patch),
       kept: (id) => set((s) => (s.saved.includes(id) ? s : { saved: [...s.saved, id] })),
-      exit: () => set({ active: false }),
+      exit: () => set({ active: false, renewal: undefined }),
     }),
     {
       name: "iris-tour-v3",

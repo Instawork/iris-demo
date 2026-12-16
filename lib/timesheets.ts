@@ -177,7 +177,7 @@ export function splitForMove(t: Timesheet, move: RoleMove, newId: string, now: s
 
 /* --------------------------------- Checks --------------------------------- */
 
-export type CheckId = "missing_punch" | "zero" | "short" | "break_long" | "above_clock" | "early" | "over_schedule" | "no_break" | "overlap"
+export type CheckId = "missing_punch" | "zero" | "short" | "break_long" | "above_clock" | "early" | "over_schedule" | "no_break" | "overlap" | "above_card"
 
 export interface Proposal extends BilledTimes {
   reason: string

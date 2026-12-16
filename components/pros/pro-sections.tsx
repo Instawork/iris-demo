@@ -11,14 +11,16 @@ import { Stars } from "@/components/pros/pro-status"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { useWorkspace } from "@/hooks/use-app"
+import { useTour } from "@/hooks/use-tour"
 import { requirementRows, type RequirementRow } from "@/lib/compliance"
-import { dateOf, daysFromToday, formatDateFull, formatDay, todayISO } from "@/lib/dates"
+import { dateOf, daysFromToday, formatDateFull, formatDay, formatTimestamp, todayISO } from "@/lib/dates"
+import { compassDemo } from "@/lib/demo-mode"
 import { plural, rate } from "@/lib/format"
 import { fieldglassUsername, standingOf, type ProInterview, type ProOffer, type ProResume } from "@/lib/pro-profile"
 import { REQUIREMENTS, buyer, cityLabel, location, position, supplier } from "@/lib/reference"
 import { CHECKS, readDocument } from "@/lib/verification"
 import { useStore } from "@/lib/store"
-import type { ComplianceState, Pro, ProReview, RequirementId } from "@/lib/types"
+import type { ComplianceState, Pro, ProReview, RequirementId, Verification } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 function Block({ title, info, children }: { title: string; info?: React.ReactNode; children: React.ReactNode }) {
@@ -63,16 +65,18 @@ export function ResumeSection({ pro, resume }: { pro: Pro; resume: ProResume }) 
           {cityLabel(pro.cityId)} · With {supplier(pro.supplierId).shortName} since {monthYear(pro.joinedOn)}
         </p>
       </div>
-      <Block title="Details" info="What Fieldglass keeps on the worker's job seeker record.">
+      <Block title="Details" info="Contact information and worker identification.">
         <dl className="grid grid-cols-2 gap-x-6 gap-y-3 text-body-3">
           <Detail label="Email">{pro.email}</Detail>
           <Detail label="Phone">{pro.phone}</Detail>
           <Detail label="Worker ID" mono>
             {pro.code}
           </Detail>
-          <Detail label="Fieldglass username" mono>
-            {fieldglassUsername(pro)}
-          </Detail>
+          {!compassDemo && (
+            <Detail label="Fieldglass username" mono>
+              {fieldglassUsername(pro)}
+            </Detail>
+          )}
           <Detail label="Work authorization">No visa needed</Detail>
         </dl>
       </Block>
@@ -214,12 +218,25 @@ function proofLine(row: RequirementRow) {
   return `${v.reviewedBy ? `Accepted by ${v.reviewedBy}` : "Verified"} · ${formatDateFull(dateOf(v.at))}`
 }
 
+function VerificationRecord({ verification: v, attested }: { verification: Verification; attested: boolean }) {
+  return (
+    <div className="ml-7 flex flex-col gap-1 rounded-md bg-page-faded px-3 py-2 text-caption-1" data-tour="verification-record">
+      <span className="font-semibold">{attested ? "Agency attestation" : "Document check"} · {v.checkedWith}</span>
+      <span>{attested ? "Attested" : "Submitted"} by {v.attestedBy} · <time dateTime={v.at}>{formatTimestamp(v.at)} CT</time></span>
+      {!attested && <span className="break-words text-faded">Reference: {v.reference}{v.file && ` · ${v.file}`}</span>}
+      {v.reviewedBy && <span>Reviewed by {v.reviewedBy}{v.reviewNote && ` · ${v.reviewNote}`}</span>}
+    </div>
+  )
+}
+
 export function DocumentsSection({ pro, canComplete }: { pro: Pro; canComplete: boolean }) {
   const { ws } = useWorkspace()
   const reviewDocument = useStore((s) => s.reviewDocument)
   const verifyRequirement = useStore((s) => s.verifyRequirement)
   const [checking, setChecking] = useState<RequirementId>()
-  const [uploading, setUploading] = useState<RequirementId>()
+  const [picked, setPicked] = useState<RequirementId>()
+  const sample = useTour((s) => compassDemo && canComplete && s.active && s.renewal?.visit === s.enteredAt && s.renewal.proId === pro.id ? s.renewal : undefined)
+  const uploading = sample ? "foodHandler" : picked
   const [sending, setSending] = useState<RequirementId>()
   const [note, setNote] = useState("")
   const rows = requirementRows(pro).filter((r) => r.state !== "not_required")
@@ -264,16 +281,17 @@ export function DocumentsSection({ pro, canComplete }: { pro: Pro; canComplete: 
         {done} of {rows.length} complete
         <InfoTip>Only the documents this worker&apos;s positions need. Compass requires every one before a shift.</InfoTip>
       </p>
-      <ul className="flex flex-col divide-y divide-border rounded-lg border border-border">
+      <ul className="flex flex-col divide-y divide-border rounded-lg border border-border" data-documents-for={pro.id}>
         {rows.map((row) => {
           const meta = DOC_STATE[row.state as keyof typeof DOC_STATE]
           const Icon = meta.icon
           const actionable = canComplete && row.state !== "complete"
           const held = row.item?.verification?.result === "needs_review" && row.state === "pending"
           const issuer = CHECKS[row.id].attested ? undefined : readDocument(row.id, pro.id, todayISO()).provider
-          const proof = proofLine(row)
+          const verification = compassDemo && (reviewer || canComplete) ? row.item?.verification : undefined
+          const proof = verification ? undefined : proofLine(row)
           return (
-            <li key={row.id} className="flex flex-col gap-2 px-3 py-2.5">
+            <li key={row.id} data-requirement={row.id} className="flex flex-col gap-2 px-3 py-2.5">
               <div className="flex items-center gap-3">
                 <Icon className={cn("size-4 shrink-0", toneText[meta.tone])} />
                 <Tip content={REQUIREMENTS.find((x) => x.id === row.id)?.description}>
@@ -303,7 +321,7 @@ export function DocumentsSection({ pro, canComplete }: { pro: Pro; canComplete: 
                       variant="outline"
                       className="h-7 gap-1 rounded-md text-caption-1"
                       disabled={!!checking || !!uploading}
-                      onClick={() => setUploading(row.id)}
+                      onClick={() => setPicked(row.id)}
                       data-tour="doc-action"
                       data-doc-state={row.state}
                       data-doc-id={row.id}
@@ -338,7 +356,19 @@ export function DocumentsSection({ pro, canComplete }: { pro: Pro; canComplete: 
                   </StatusBadge>
                 )}
               </div>
-              {uploading === row.id && <CertUpload pro={pro} requirement={row.id} onClose={() => setUploading(undefined)} />}
+              {uploading === row.id && (
+                <CertUpload
+                  key={sample?.visit ?? "manual"}
+                  pro={pro}
+                  requirement={row.id}
+                  sample={sample}
+                  onClose={() => {
+                    setPicked(undefined)
+                    if (sample) useTour.setState({ renewal: undefined })
+                  }}
+                />
+              )}
+              {verification && <VerificationRecord verification={verification} attested={!!CHECKS[row.id].attested} />}
               {sending === row.id && (
                 <div className="flex gap-2 pl-7">
                   <input

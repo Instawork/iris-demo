@@ -15,7 +15,7 @@ export const GLOSSARY: Term[] = [
   { id: "pay-rate", term: "Pay rate", group: "Rates", definition: "What the worker earns per hour. The agency sets it." },
   { id: "bill-rate", term: "Bill rate", group: "Rates", definition: "What Compass pays the agency per hour. Invoices charge the agency's bill rate for the shift's city." },
   { id: "markup", term: "Agency markup", group: "Rates", definition: "The difference between bill rate and pay rate: what the agency keeps." },
-  { id: "va", term: "VA", group: "Rates", definition: "The rebate an agency pays Compass at year end, as a share of spend. Bids compare after it, so a higher rate with a bigger VA can cost less." },
+  { id: "va", term: "VA", group: "Rates", definition: "Vendor allowance: the rebate an agency pays Compass at year end, as a share of spend." },
   { id: "rates", term: "Agency rates", group: "Rates", definition: "Each agency's price list by city and position, uploaded by the agency. Zip codes are optional; if left blank Iris fills in every zip code for that city." },
   { id: "fill-rate", term: "Fill rate", group: "Quality", definition: "Share of requested spots an agency actually filled over the last 28 days." },
   { id: "time-to-fill", term: "Time to fill", group: "Quality", definition: "Median time from posting a shift to a worker confirming it." },

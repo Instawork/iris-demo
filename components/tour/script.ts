@@ -8,11 +8,13 @@ import { enteringExpenses } from "@/components/agent/enter-expenses"
 import { enteringTips } from "@/components/agent/enter-tips"
 import { COMPOSER_ID } from "@/components/home/agent-home"
 import { STOPPED, cursorStopped, haltCursor, point, press, restCursor, sleep, type, until } from "@/components/tour/cursor"
-import type { TourBase, TourPicks } from "@/hooks/use-tour"
+import { useTour, type TourBase, type TourPicks } from "@/hooks/use-tour"
 import { tipShift } from "@/lib/agent-tips"
 import { canWork, requirementRows } from "@/lib/compliance"
 import { certificateFile } from "@/lib/certificate"
+import { compassAgenda, concertSheet, type RehearsalGoal } from "@/lib/compass-agenda"
 import { addDaysISO, formatDay, todayISO } from "@/lib/dates"
+import { compassDemo } from "@/lib/demo-mode"
 import { eligiblePros } from "@/lib/domain/core"
 import { fullName, money, plural } from "@/lib/format"
 import { filledCount, groupPhase, isOpenTo } from "@/lib/metrics"
@@ -75,6 +77,8 @@ export interface TourStep {
   placement?: Placement
   /** What the card sits beside when that isn't the target itself, like the sheet a target lives in. */
   anchor?: () => Element | null | undefined
+  /** An outcome the Compass guide observes during this visit, never an action for the player to run. */
+  goal?: RehearsalGoal
   done?: (ctx: TourContext) => boolean
   status?: (ctx: TourContext) => string | undefined
   success?: (ctx: TourContext) => string
@@ -94,7 +98,7 @@ export interface TourStep {
     run: (ctx: TourContext, api: TourApi) => Promise<Element | null | undefined>
   }
   /** Plays the whole step through, for when the player has lost its target. */
-  skip: (ctx: TourContext, api: TourApi) => void | Promise<void>
+  skip?: (ctx: TourContext, api: TourApi) => void | Promise<void>
   onDone?: (ctx: TourContext, api: TourApi) => void
 }
 
@@ -112,7 +116,9 @@ export interface TourChapter {
 export type TourItem = { kind: "intro"; id: "intro" } | TourChapter | TourStep | { kind: "finale"; id: "finale" }
 
 /** The parts follow the agenda of Compass's working sessions. */
-export const CHAPTER_ORDER: ChapterId[] = ["rates", "shifts", "workers", "timesheets", "extras", "invoicing", "reporting"]
+export const CHAPTER_ORDER: ChapterId[] = compassDemo
+  ? compassAgenda.map((part) => part.chapter)
+  : ["rates", "shifts", "workers", "timesheets", "extras", "invoicing", "reporting"]
 
 export const CHAPTERS: Record<ChapterId, { number: number; label: string; short: string; icon: LucideIcon }> = {
   rates: { number: 1, label: "Rate cards and supplier sourcing", short: "Rate cards", icon: BadgeDollarSign },
@@ -170,6 +176,7 @@ export const nextClick = (step: TourStep, ctx: TourContext) => {
 
 /** Makes the player's next move for them, on screen: clicks the button Iris left, fills the screen in, or clicks what the card points at. */
 export async function advance(step: TourStep, ctx: TourContext, api: TourApi) {
+  if (compassDemo) return
   const left = handedOff()
   if (left) return press(left)
   if (step.fill?.when(ctx)) return handOff(await step.fill.run(ctx, api))
@@ -207,6 +214,40 @@ const UNIT_FIELDS: [string, string][] = [
   ["1410 Special Olympics Dr, Chicago, IL", "1410 Special Olympics Dr, Chicago, IL"],
   ["60605", "60605"],
 ]
+
+/** Complete the rehearsal's text only. Preserve unrelated edits and leave every decision to the presenter. */
+export function rehearsalText(step: TourStep, ctx: TourContext): [string, string][] {
+  if (!compassDemo || step.wsId !== ctx.wsId) return []
+  if (step.chapter === "rates" && ctx.path === "/units/new") {
+    return UNIT_FIELDS.map(([placeholder, value]) => [`${FORM} input[placeholder="${placeholder}"]`, value])
+  }
+  if (step.chapter === "extras" && ctx.path === "/timesheets" && ctx.params.has("shift") && step.href(ctx) === route(ctx)) {
+    if (step.goal === "expense-saved") return [['[data-tour="bulk-expense-amount"]', "25"]]
+    if (step.goal === "tip-saved") return [['[data-tour="tip-input"]', "40"]]
+  }
+  const example = ctx.path === "/" && step.example?.(ctx)
+  return example ? [[`#${COMPOSER_ID}`, example]] : []
+}
+
+export function completeRehearsalText(step: TourStep, ctx: TourContext) {
+  const active = document.activeElement
+  const fields = rehearsalText(step, ctx).map(([selector, value]) => ({ el: active?.matches(selector) ? active : one(selector), value }))
+  if (active && active !== document.body && !active.closest("[data-tour-layer]") && !fields.some(({ el }) => el === active)) return false
+  let filled = false
+  for (const { el, value } of fields) {
+    if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) || el.disabled || el.readOnly) continue
+    if (el.value === value || !value.toLowerCase().startsWith(el.value.toLowerCase())) continue
+    if (el.closest('[data-slot="input-group"]')?.querySelector("[data-agent-attached]")) continue
+    const prototype = el instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype
+    const write = Object.getOwnPropertyDescriptor(prototype, "value")?.set
+    if (!write) continue
+    write.call(el, value)
+    el.dispatchEvent(new Event("input", { bubbles: true }))
+    if (!filled && !fields.some((field) => field.el === active)) el.focus({ preventScroll: true })
+    filled = true
+  }
+  return filled
+}
 
 /** Types the new unit into the form, leaving Add unit for the player. */
 async function fillUnit() {
@@ -405,6 +446,49 @@ async function clearDoc(ctx: TourContext, api: TourApi, doc: RequirementId, pick
 
 const DROPZONE = '[data-tour="cert-dropzone"]'
 const CERT_UPLOAD = '[data-tour="cert-upload"]'
+const renewedCard = (ctx: TourContext) => openPro(ctx)?.compliance.foodHandler?.verification?.result === "verified"
+
+export function rehearsalCertificate(step: TourStep, ctx: TourContext) {
+  if (!compassDemo || step.goal !== "food-handler" || ctx.wsId !== step.wsId || route(ctx) !== step.href(ctx)) return
+  const pro = openPro(ctx)
+  if (!pro) return
+  const row = requirementRows(pro).find((r) => r.id === "foodHandler")
+  if (row?.state === "expired") return { proId: pro.id, visit: ctx.enteredAt, replay: false }
+  if (row?.state === "complete" && renewedCard(ctx) && row.item?.verification?.file) return { proId: pro.id, visit: ctx.enteredAt, replay: true }
+}
+
+/** Start the real upload panel. Rehearsing a saved renewal must never submit a second verification. */
+export function completeRehearsalUpload(step: TourStep, ctx: TourContext, modal: Element) {
+  const renewal = rehearsalCertificate(step, ctx)
+  const tour = useTour.getState()
+  if (!renewal || !tour.active || tour.enteredAt !== renewal.visit || SCRIPT[tour.index] !== step || tour.renewal?.visit === renewal.visit) return false
+  const row = modal.querySelector('[data-requirement="foodHandler"]')
+  if (!row || row.closest("[data-documents-for]")?.getAttribute("data-documents-for") !== renewal.proId) return false
+  if (modal.querySelector(CERT_UPLOAD) && !row.querySelector(DROPZONE)) return false
+  if (!renewal.replay && !row.querySelector(`${DROPZONE}, [data-tour="doc-action"]:enabled`)) return false
+  useTour.setState({ renewal })
+  return true
+}
+
+export function renewalStage(ctx: TourContext) {
+  const panel = typeof document !== "undefined" && one(`[data-requirement="foodHandler"] ${CERT_UPLOAD}`)
+  if (panel) return panel.getAttribute("data-phase")
+  return renewedCard(ctx) ? "saved" : undefined
+}
+
+function renewalTitle(ctx: TourContext) {
+  switch (renewalStage(ctx)) {
+    case "pick": return "Upload the new card"
+    case "uploading": return "Uploading the certificate"
+    case "reading": return "Iris reads the card"
+    case "verifying": return "Checking with the issuer"
+    case "done": return "Food handler card verified"
+    case "saved": return "Keisha’s renewed card"
+    case "held": return "Waiting for review"
+    case "failed": return "The check didn’t save"
+    default: return "An expired food handler card"
+  }
+}
 
 /** Drops a photo of the worker's new card into the open upload, as if the agency had it from them. */
 async function dropCert(ctx: TourContext) {
@@ -625,7 +709,7 @@ async function askAndOpen(ctx: TourContext, api: TourApi) {
   return null
 }
 
-export const SCRIPT: TourItem[] = [
+const trainingScript: TourItem[] = [
   { kind: "intro", id: "intro" },
 
   /* -------------------- 1. Rate cards and supplier sourcing -------------------- */
@@ -1380,6 +1464,182 @@ export const SCRIPT: TourItem[] = [
   { kind: "finale", id: "finale" },
 ]
 
+/** Only follow a confirmation from this rehearsal, never a seeded shift or an earlier conversation. */
+function postedShift(ctx: TourContext) {
+  if (!ctx.base.sg || ctx.wsId !== LEVY) return "/"
+  const latest = ctx.thread.findLast((message) => message.draft || message.actions?.some((a) => a.kind === "link" && a.href.startsWith("/shifts/")))
+  const link = latest?.actions?.find((a) => a.kind === "link" && a.href.startsWith("/shifts/"))
+  if (link?.kind !== "link") return "/"
+  const group = ctx.data.groups.find((g) => `/shifts/${g.id}` === link.href)
+  return group && serial(group.id) >= ctx.base.sg && group.buyerId === "levy-chi" &&
+    group.locationId === "loc-wla" && group.positionId === "bartender" && !group.cancelledAt ? link.href : "/"
+}
+
+function spendReport(ctx: TourContext) {
+  const href = reportLink(ctx)
+  return href && /^\/reports\/spend(?:\?|$)/.test(href) ? href : undefined
+}
+
+const route = (ctx: TourContext) => ctx.params.size ? `${ctx.path}?${ctx.params}` : ctx.path
+
+/** Capture the starting record once. A previous run, a failed save or another worker's update cannot finish this visit. */
+export function watchRehearsalStep(step: TourStep, start: TourContext, present = (selector: string) => !!one(selector)) {
+  const goal = step.goal
+  if (!compassDemo || !goal || start.wsId !== step.wsId) return
+  const here = step.href(start)
+  if (route(start) !== here) return
+  const sheetId = start.params.get("ts")
+  const shiftId = start.params.get("shift")
+  const lastMessage = start.thread.at(-1)?.id ?? 0
+  let alreadyVisible = typeof goal === "object" && present(goal.appears)
+
+  return (ctx: TourContext, acted: boolean) => {
+    if (ctx.wsId !== step.wsId) return false
+    if (typeof goal === "object") {
+      if (route(ctx) !== here) return false
+      const visible = present(goal.appears)
+      const appeared = visible && !alreadyVisible
+      alreadyVisible = visible
+      return appeared
+    }
+    switch (goal) {
+      case "unit-opened":
+        return start.path === "/units" && ctx.path === "/units/new"
+      case "concert-opened":
+        return ctx.path === "/timesheets" && ctx.params.has("ts") && ctx.params.get("ts") === concertSheet(start.data)?.id
+      case "sheet-closed":
+        return !!sheetId && ctx.path === "/timesheets" && !ctx.params.has("ts")
+      case "food-handler":
+        return ctx.path === "/professionals" && !ctx.params.has("pro") && renewedCard({ ...start, data: ctx.data })
+      case "profile-closed":
+        return start.params.has("pro") && ctx.path === "/professionals" && !ctx.params.has("pro")
+      case "draft-ready":
+      case "report-ready": {
+        const reply = ctx.thread.at(-1)
+        if (ctx.path !== "/" || !reply || reply.id <= lastMessage || reply.from !== "agent") return false
+        return goal === "draft-ready"
+          ? !!reply.actions?.some((a) => a.kind === "create-shift" && a.input.locationId === "loc-wla" && a.input.positionId === "bartender")
+          : !!reply.report && !!spendReport({ ...ctx, thread: [reply] })
+      }
+      case "report-opened":
+        return ctx.path === "/reports/spend" && route(ctx) === spendReport(start)
+    }
+
+    if (!acted || ctx.data === start.data) return false
+    switch (goal) {
+      case "unit-saved": {
+        const id = ctx.params.get("unit")
+        return ctx.path === "/units" && !!id && !start.data.directory.locations.some((l) => l.id === id) &&
+          ctx.data.directory.locations.some((l) => l.id === id && l.buyerId === "levy-chi")
+      }
+      case "shift-posted": {
+        const posted = postedShift(ctx)
+        return posted !== "/" && posted !== postedShift(start) && (ctx.path === "/" || ctx.path === posted)
+      }
+      case "headcount-saved":
+      case "worker-assigned": {
+        if (ctx.path !== here) return false
+        const before = start.data.groups.find((g) => `/shifts/${g.id}` === here)
+        const after = ctx.data.groups.find((g) => g.id === before?.id)
+        if (!before || !after) return false
+        if (goal === "headcount-saved") return after.slots.length > before.slots.length
+        return after.slots.some((slot) => slot.proId && !before.slots.some((s) => s.proId === slot.proId) &&
+          ctx.data.pros.some((p) => p.id === slot.proId && p.supplierId === "metro"))
+      }
+      case "rate-saved":
+      case "hours-approved": {
+        if (!sheetId || ctx.path !== "/timesheets") return false
+        const before = start.data.timesheets.find((t) => t.id === sheetId)
+        const after = ctx.data.timesheets.find((t) => t.id === sheetId)
+        if (!before || !after || before.status !== "pending_approval") return false
+        const changes = after.history.slice(before.history.length)
+        if (goal === "rate-saved") return changes.some((h) => h.action === "rated") && after.billRate !== before.billRate
+        return changes.some((h) => h.action === "corrected") && changes.some((h) => h.action === "approved")
+      }
+      case "expense-saved":
+      case "tip-saved":
+      case "batch-approved": {
+        if (!shiftId || ctx.path !== "/timesheets" || ctx.params.get("shift") !== shiftId) return false
+        return ctx.data.timesheets.some((t) => {
+          if (t.groupId !== shiftId) return false
+          const before = start.data.timesheets.find((row) => row.id === t.id)
+          if (!before) return false
+          if (goal === "tip-saved") return t.tips > 0 && t.tips !== before.tips
+          if (goal === "expense-saved") return (t.expenses?.length ?? 0) > (before.expenses?.length ?? 0)
+          return before.status === "pending_approval" && (t.status === "approved" || t.status === "invoiced")
+        })
+      }
+      case "attested": {
+        const id = start.params.get("pro")
+        if (!id || ctx.path !== "/professionals" || ctx.params.get("pro") !== id) return false
+        const proof = openPro(ctx)?.compliance.i9?.verification
+        return proof?.result === "verified" && !!proof.attestedBy && proof.at !== openPro(start)?.compliance.i9?.verification?.at
+      }
+    }
+  }
+}
+
+/** Reuse the chapter cards with navigation and cues only. There are no replay or fill callbacks. */
+function manualScript(): TourItem[] {
+  const items: TourItem[] = [{ kind: "intro", id: "intro" }]
+  for (const [index, part] of compassAgenda.entries()) {
+    const { chapter, workspaceId: wsId, title, detail, steps } = part
+    CHAPTERS[chapter] = { ...CHAPTERS[chapter], label: title, short: title, number: index + 1 }
+    const href = (ctx: TourContext) => part.href(ctx.data)
+    items.push({ kind: "chapter", id: `chapter-${chapter}`, chapter, wsId, title, shows: detail, href })
+    for (const [i, cue] of steps.entries()) {
+      const prompt = cue.target === "#home-composer"
+      const entry = "entry" in cue ? cue.entry : undefined
+      const goal = "advance" in cue ? cue.advance : undefined
+      items.push({
+        kind: "step",
+        id: `${chapter}-${i}`,
+        chapter,
+        wsId,
+        goal,
+        path: /^\//,
+        href: (ctx) => {
+          if (entry === "posted-shift") return postedShift(ctx)
+          if (entry === "spend-report") return spendReport(ctx) ?? "/reports/spend"
+          if (typeof entry === "function") return entry(ctx.data)
+          return entry ?? href(ctx)
+        },
+        placement: goal === "food-handler" ? "left" : undefined,
+        title: goal === "food-handler" ? renewalTitle : cue.title,
+        label: cue.title,
+        body: prompt ? undefined : cue.instructions,
+        example: prompt ? () => cue.instructions : undefined,
+        action: (ctx) => {
+          if (goal === "food-handler") {
+            const stage = renewalStage(ctx)
+            if (stage === "done") return "Show the new expiry date, then close the profile"
+            if (stage === "saved") return "Review the saved check or replay the upload"
+            if (stage === "held" || stage === "failed") return "Review the result before continuing"
+            if (stage && stage !== "pick") return "Follow the certificate number and expiry date"
+          }
+          if (chapter === "reporting" && i === 0 && ctx.thread.length) return "Click Today to return to Iris Predicts"
+          if (goal === "attested" && openPro(ctx)?.compliance.i9?.verification?.result === "verified") return "Already attested. Review the timestamp in Documents."
+          if (goal === "batch-approved" && ctx.params.get("filter") === "all") return "Review the approved amounts"
+          return cue.action
+        },
+        targets: () => {
+          if (prompt) return [COMPOSER()]
+          if (goal === "shift-posted" || goal === "report-opened") return [last(cue.target)]
+          if (goal === "food-handler") return [one(cue.target) ?? one('[role="dialog"] [role="tab"][data-value="documents"]')]
+          if (goal === "attested" || goal === "profile-closed") {
+            return [one(cue.target) ?? one('[role="dialog"] [role="tab"][data-value="documents"][aria-selected="false"]') ??
+              one('[data-requirement="i9"] [data-tour="verification-record"]')]
+          }
+          return Array.from(document.querySelectorAll(cue.target))
+        },
+      })
+    }
+  }
+  items.push({ kind: "finale", id: "finale" })
+  return items
+}
+
+export const SCRIPT = compassDemo ? manualScript() : trainingScript
 export const STEPS = SCRIPT.filter((item): item is TourStep => item.kind === "step")
 
 export const indexOf = (id: string) => SCRIPT.findIndex((item) => item.id === id)

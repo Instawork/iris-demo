@@ -1,10 +1,11 @@
 import { readiness, summaryOf } from "@/lib/compliance"
+import { compassDemo } from "@/lib/demo-mode"
 import { addDaysISO, daysFromToday, isPastShift, minutesOf, paidHours, todayISO, wallClock, weekStartISO } from "@/lib/dates"
 import { formatDateShort } from "@/lib/dates"
 import { money, plural, round2 } from "@/lib/format"
 import { benchmark, vsMarket } from "@/lib/market"
 import { SUPPLIERS, location, supplier } from "@/lib/reference"
-import { OVERTIME_RATE, expensesOf, readyToSubmit, timesheetAmount, timesheetChecks, withAgency, type Proposal } from "@/lib/timesheets"
+import { OVERTIME_RATE, expensesOf, readyToSubmit, timesheetAmount, timesheetChecks, withAgency, type Proposal, type TimesheetCheck } from "@/lib/timesheets"
 import type { DemoData, Invoice, InvoiceLine, Pro, Scope, ShiftGroup, Timesheet, Workspace } from "@/lib/types"
 
 export const scopeOf = (ws: Workspace): Scope => ({ kind: ws.kind, buyerId: ws.buyerId, supplierId: ws.supplierId })
@@ -128,6 +129,18 @@ export const canCredit = (inv: Invoice) => inv.status === "open" || inv.status =
 export function rateCardOf(data: Pick<DemoData, "rateCards">, supplierId: string, locationId: string, positionId: string) {
   const cityId = location(locationId).cityId
   return data.rateCards.find((c) => c.supplierId === supplierId && c.cityId === cityId && c.positionId === positionId && c.status === "active")
+}
+
+/** Accepting a time proposal also approves the bill. Resolve an above-card price before offering that shortcut. */
+export function approvalChecks(data: Pick<DemoData, "rateCards">, t: Timesheet, others?: Timesheet[]): TimesheetCheck[] {
+  const checks = timesheetChecks(t, others)
+  if (!compassDemo || t.status !== "pending_approval") return checks
+  const card = rateCardOf(data, t.supplierId, t.locationId, t.positionId)
+  if (!card || t.billRate <= card.billRate) return checks
+  return [
+    { id: "above_card", label: "Above rate card", detail: `${money(t.billRate)}/hr billed against ${money(card.billRate)}/hr on the rate card. Review the rate before approving hours.` },
+    ...checks.map((check) => ({ ...check, proposal: undefined })),
+  ]
 }
 
 /** Dollars billed above the rate card. Zero when the rate is at or under the card. */
@@ -616,13 +629,13 @@ export function todosFor(data: DemoData, ws: Workspace): Todo[] {
   if (scope.kind === "buyer") {
     const toApprove = data.timesheets.filter((t) => inScope(scope, t) && t.status === "pending_approval")
     if (toApprove.length) {
-      const flagged = toApprove.filter((t) => timesheetChecks(t).length > 0).length
+      const flagged = toApprove.filter((t) => approvalChecks(data, t).length > 0).length
       const hours = round2(toApprove.reduce((s, t) => s + t.hours, 0)).toLocaleString()
       todos.push({
         id: "approve",
         title: `${plural(toApprove.length, "timesheet")} to approve`,
         description: flagged
-          ? `${hours} hours. Iris checked them against the clock and flagged ${flagged} with a proposed fix.`
+          ? `${hours} hours. Iris flagged ${flagged} for your review.`
           : `${hours} hours, all matching the clock and the schedule.`,
         count: toApprove.length,
         href: "/timesheets",

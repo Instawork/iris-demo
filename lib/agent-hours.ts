@@ -3,8 +3,9 @@ import { addDaysISO, formatDateShort, formatDay, toISODate, weekEndISO, weekStar
 import { joinNames } from "@/lib/domain/core"
 import type { ApproveResult } from "@/lib/domain/commands"
 import { fullName, hours, money, plural, round2 } from "@/lib/format"
+import { approvalChecks } from "@/lib/metrics"
 import { POSITIONS, SUPPLIERS, location, locationsFor, position, supplier } from "@/lib/reference"
-import { timesheetAmount, timesheetChecks, weekClosed, type Proposal, type TimesheetCheck } from "@/lib/timesheets"
+import { timesheetAmount, weekClosed, type Proposal, type TimesheetCheck } from "@/lib/timesheets"
 import type { DemoData, Pro, Timesheet } from "@/lib/types"
 
 /**
@@ -238,7 +239,7 @@ export function planHoursApproval(data: DemoData, buyerId: string, scope: HoursS
   const clean: Timesheet[] = []
   const flagged: FlaggedSheet[] = []
   for (const t of pending) {
-    const checks = timesheetChecks(t, theirs.get(t.proId))
+    const checks = approvalChecks(data, t, theirs.get(t.proId))
     if (!checks.length) {
       clean.push(t)
       continue

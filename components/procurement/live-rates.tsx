@@ -3,12 +3,14 @@
 import { ChevronRight } from "lucide-react"
 import { useMemo, useState } from "react"
 
-import { SearchInput } from "@/components/common/filters"
+import { SearchInput, SelectFilter } from "@/components/common/filters"
 import { Surface, SurfaceHeader } from "@/components/common/surface"
-import { useData } from "@/hooks/use-app"
+import { useData, useWorkspace } from "@/hooks/use-app"
+import { visibleRateCards } from "@/lib/compass-agenda"
 import { formatDateShort } from "@/lib/dates"
+import { compassDemo } from "@/lib/demo-mode"
 import { money, plural } from "@/lib/format"
-import { CITIES, POSITIONS, supplier } from "@/lib/reference"
+import { CITIES, LOCATIONS, POSITIONS, supplier } from "@/lib/reference"
 import type { RateCard } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -24,16 +26,20 @@ const byBill = (a: RateCard, b: RateCard) => a.billRate - b.billRate
 
 export function LiveRates() {
   const data = useData()
+  const { ws } = useWorkspace()
   const [query, setQuery] = useState("")
+  const [unitId, setUnitId] = useState("all")
+  const unit = LOCATIONS.find((l) => l.id === unitId)
   const [open, setOpen] = useState<Set<string>>(() => new Set())
   const toggle = (key: string) => setOpen((o) => (o.has(key) ? new Set([...o].filter((k) => k !== key)) : new Set([...o, key])))
 
   const markets = useMemo<MarketRow[]>(() => {
-    const live = data.rateCards.filter((c) => c.status === "active")
+    const live = visibleRateCards(data, ws, unit)
     return CITIES.filter((c) => live.some((x) => x.cityId === c.id))
       .map((c) => {
         const here = live.filter((x) => x.cityId === c.id)
         const positions = POSITIONS.map((p) => ({ positionId: p.id, name: p.name, cards: here.filter((x) => x.positionId === p.id).sort(byBill) }))
+          .filter((p) => !compassDemo || p.cards.length)
         const bills = here.map((x) => x.billRate)
         return {
           cityId: c.id,
@@ -45,20 +51,45 @@ export function LiveRates() {
         }
       })
       .sort((a, b) => a.name.localeCompare(b.name))
-  }, [data.rateCards])
+  }, [data, ws, unit])
 
   const q = query.trim().toLowerCase()
   const matches = (m: MarketRow) => m.positions.filter((p) => !q || p.name.toLowerCase().includes(q) || m.name.toLowerCase().includes(q))
   const shown = markets.filter((m) => matches(m).length)
   const agencies = new Set(markets.flatMap((m) => m.agencies)).size
+  const positions = new Set(markets.flatMap((m) => m.positions.map((p) => p.positionId))).size
 
   return (
-    <Surface elevated className="overflow-hidden" data-tour="live-rates">
+    <Surface elevated className="overflow-x-auto" data-tour="live-rates" data-unit={unit?.id}>
       <SurfaceHeader
         title="Live rate cards"
-        description={`${plural(agencies, "agency", "agencies")} · ${plural(POSITIONS.length, "position")} · ${plural(markets.length, "market")}`}
-        actions={<SearchInput value={query} onChange={setQuery} placeholder="Search positions or markets" className="w-64" />}
+        description={`${plural(agencies, "agency", "agencies")} · ${plural(positions, "position")} · ${plural(markets.length, "market")}`}
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            {compassDemo && ws.kind === "compass" && (
+              <SelectFilter
+                label="Location"
+                value={unit?.id ?? "all"}
+                options={[
+                  { value: "all", label: "All locations" },
+                  ...LOCATIONS.map((l) => ({ value: l.id, label: l.name, hint: l.costCenter })),
+                ]}
+                onChange={(id) => {
+                  setUnitId(id)
+                  const target = LOCATIONS.find((l) => l.id === id)
+                  setOpen(new Set(target ? [target.cityId] : []))
+                }}
+              />
+            )}
+            <SearchInput value={query} onChange={setQuery} placeholder="Search positions or markets" className="w-64" />
+          </div>
+        }
       />
+      {unit && (
+        <p className="px-5 pt-2 text-body-3 text-faded">
+          {unit.costCenter} · Active market rates for agencies approved to staff {unit.name}.
+        </p>
+      )}
       <div className="mt-3 grid grid-cols-[minmax(200px,1fr)_120px_120px_180px_16px] gap-4 border-t border-border/70 px-5 py-2 text-caption-1 text-faded">
         <span>Market</span>
         <span>Positions</span>
@@ -88,7 +119,7 @@ export function LiveRates() {
           )
         })}
       </ul>
-      {!shown.length && <p className="border-t border-border/70 px-5 py-4 text-body-3 text-faded">Nothing matches.</p>}
+      {!shown.length && <p className="border-t border-border/70 px-5 py-4 text-body-3 text-faded">{unit && !markets.length ? "No active rates for this location." : "Nothing matches."}</p>}
     </Surface>
   )
 }
@@ -149,7 +180,7 @@ function Agencies({ cards }: { cards: RateCard[] }) {
         <div key={c.id} className="grid grid-cols-[minmax(160px,1fr)_100px_80px_100px_110px] items-center gap-4 border-t border-border/70 px-3 py-2 text-body-3">
           <span className="truncate font-medium">{supplier(c.supplierId).name}</span>
           <span className="text-right tabular">{money(c.proRate)}</span>
-          <span className="text-right text-faded tabular">{Math.round(c.markupPct)}%</span>
+          <span className="text-right text-faded tabular">{c.markupPct}%</span>
           <span className="text-right font-semibold tabular">{money(c.billRate)}</span>
           <span className="text-right text-caption-1 text-faded">{formatDateShort(c.effectiveFrom)}</span>
         </div>

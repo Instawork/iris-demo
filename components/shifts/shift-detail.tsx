@@ -57,6 +57,7 @@ import {
 import { useData, useWorkspace } from "@/hooks/use-app"
 import { downloadCsv, exportName, toCsv } from "@/lib/csv"
 import { formatClock, formatClockShort, formatDateLong, formatInterval, formatTimestamp, spanMinutes, timeAgo } from "@/lib/dates"
+import { compassDemo } from "@/lib/demo-mode"
 import { fullName, money, plural, round2 } from "@/lib/format"
 import { filledCount, fillRatio, fillTone, formatTimeToFill, groupEstimate, groupHours, groupInScope, groupPhase } from "@/lib/metrics"
 import { buyer, city, departmentOf, location, position, supplier } from "@/lib/reference"
@@ -284,7 +285,7 @@ function ShiftDetailBody({ group }: { group: ShiftGroup }) {
                   </Button>
                 )}
                 {isBuyer && upcoming && (
-                  <Button variant="outline" size="sm" className="h-8 gap-1.5 rounded-lg text-caption-1" onClick={() => setHeadcountOpen(true)}>
+                  <Button variant="outline" size="sm" className="h-8 gap-1.5 rounded-lg text-caption-1" onClick={() => setHeadcountOpen(true)} data-tour="add-workers">
                     <UserPlus className="size-3.5" /> Add workers
                   </Button>
                 )}
@@ -540,7 +541,7 @@ function ShiftDetailBody({ group }: { group: ShiftGroup }) {
                 <span className="flex flex-wrap items-center gap-2 text-body-3">
                   <span className="text-faded">Bill rate</span>
                   <span className="font-semibold tabular">{money(group.billRate)}/hr</span>
-                  {isSupplier && ws.supplierId === group.supplierId && !group.cancelledAt && !rateEdit && (
+                  {!compassDemo && isSupplier && ws.supplierId === group.supplierId && !group.cancelledAt && !rateEdit && (
                     <button type="button" className="text-caption-1 font-medium text-faded underline-offset-4 hover:text-foreground hover:underline" onClick={() => (setRate(group.billRate.toFixed(2)), setRateEdit(true))}>
                       Change
                     </button>
@@ -688,7 +689,7 @@ function HeadcountDialog({ open, onOpenChange, group, onSave }: { open: boolean;
         onOpenChange(o)
       }}
     >
-      <DialogContent className="sm:max-w-sm">
+      <DialogContent className="sm:max-w-sm" data-tour="headcount-dialog">
         <DialogHeader>
           <DialogTitle>Change number of workers</DialogTitle>
           <DialogDescription>
@@ -702,7 +703,7 @@ function HeadcountDialog({ open, onOpenChange, group, onSave }: { open: boolean;
           <motion.span key={value} initial={{ scale: 0.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} className="w-16 text-center text-featured-1 font-bold tabular">
             {value}
           </motion.span>
-          <Button variant="outline" size="icon" className="size-10 rounded-full text-featured-3" onClick={() => setValue((v) => Math.min(60, v + 1))}>
+          <Button variant="outline" size="icon" className="size-10 rounded-full text-featured-3" onClick={() => setValue((v) => Math.min(60, v + 1))} data-tour="increase-headcount">
             +
           </Button>
         </div>
@@ -712,6 +713,7 @@ function HeadcountDialog({ open, onOpenChange, group, onSave }: { open: boolean;
             Cancel
           </Button>
           <Button
+            data-tour="save-headcount"
             onClick={() => {
               onSave(value)
               toast.success(`Now ${value} workers`, { description: value > group.slots.length ? "Your agencies are filling the new spots." : "Open spots removed." })

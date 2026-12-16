@@ -1,6 +1,7 @@
 import { canWork } from "@/lib/compliance"
 import { generateBudgets } from "@/lib/domain/budget"
 import { addDaysISO, hhmmFromMinutes, minutesOf, paidHours, todayISO, weekStartISO } from "@/lib/dates"
+import { compassDemo } from "@/lib/demo-mode"
 import { billFrom, round2, roundTo } from "@/lib/format"
 import { createRandom, hashString, type Random } from "@/lib/random"
 import { CITIES, LOCATIONS, POSITIONS, SUPPLIERS, city, emptyDirectory, location, position, requirementsFor, supplier, syncDirectory, termsOf } from "@/lib/reference"
@@ -598,7 +599,7 @@ export function generateDemoData(today = todayISO()): DemoData {
     pros,
     rateCards,
     rateLog,
-    sourcing: seedSourcing({ rateCards }, today),
+    sourcing: compassDemo ? [] : seedSourcing({ rateCards }, today),
     groups,
     timesheets: sheets,
     invoices,

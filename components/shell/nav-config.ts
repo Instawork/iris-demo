@@ -2,6 +2,7 @@ import { BadgeCheck, BadgeDollarSign, Building2, Calendar, ChartColumn, Clock, F
 
 import { summaryOf } from "@/lib/compliance"
 import { daysFromToday } from "@/lib/dates"
+import { compassDemo } from "@/lib/demo-mode"
 import { awaitingApproval, filledCount, groupPhase, isOpenTo, isOutstanding, needsReview } from "@/lib/metrics"
 import { PROGRAM } from "@/lib/reference"
 import { reportPages } from "@/lib/reports"
@@ -93,8 +94,16 @@ export function navFor(ws: Workspace): NavItem[] {
             : "Every timesheet, with the clock beside what was billed",
       badge: kind === "compass" ? undefined : timesheetsBadge,
     },
-    kind === "buyer"
-      ? { id: "rates", label: "Rate Cards", href: "/rates", icon: BadgeDollarSign, tooltip: "Every agency's rate for each role. Pick the best offer." }
+    compassDemo || kind === "buyer"
+      ? {
+          id: "rates",
+          label: "Rate Cards",
+          href: "/rates",
+          icon: BadgeDollarSign,
+          tooltip: compassDemo
+            ? kind === "supplier" ? "Your active rates by market and position" : "Active agency rates by market and position"
+            : "Every agency's rate for each role. Pick the best offer.",
+        }
       : {
           id: "procurement",
           label: "Procurement",

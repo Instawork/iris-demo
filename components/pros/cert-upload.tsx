@@ -1,16 +1,17 @@
 "use client"
 
 import { Check, FileText, Loader2, Upload, X } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useEffectEvent, useRef, useState } from "react"
 
-import { CERT_TITLE } from "@/lib/certificate"
+import type { SampleRenewal } from "@/hooks/use-tour"
+import { CERT_TITLE, certificateFile, showSampleRenewal, type CertificateProgress } from "@/lib/certificate"
 import { formatDateFull, todayISO } from "@/lib/dates"
 import { useStore } from "@/lib/store"
 import type { Pro, RequirementId } from "@/lib/types"
 import { cn } from "@/lib/utils"
 import { readDocument } from "@/lib/verification"
 
-type Phase = "pick" | "reading" | "verifying" | "done" | "held"
+type Phase = "pick" | CertificateProgress | "done" | "held" | "failed"
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -18,7 +19,7 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
  * The agency uploads the worker's card, Iris reads it, then checks it with the issuer. The row turns green when the
  * issuer confirms it; anything the issuer can't match waits on Compass compliance.
  */
-export function CertUpload({ pro, requirement, onClose }: { pro: Pro; requirement: RequirementId; onClose: () => void }) {
+export function CertUpload({ pro, requirement, onClose, sample }: { pro: Pro; requirement: RequirementId; onClose: () => void; sample?: SampleRenewal }) {
   const verifyRequirement = useStore((s) => s.verifyRequirement)
   const input = useRef<HTMLInputElement>(null)
   const [phase, setPhase] = useState<Phase>("pick")
@@ -30,33 +31,55 @@ export function CertUpload({ pro, requirement, onClose }: { pro: Pro; requiremen
 
   useEffect(() => () => void (preview && URL.revokeObjectURL(preview)), [preview])
 
-  const take = async (next?: File) => {
-    if (!next || phase !== "pick") return
+  const take = async (next?: File, signal?: AbortSignal) => {
+    if (!next || phase !== "pick" || (sample && !signal)) return
     setFile(next)
     if (next.type.startsWith("image/")) setPreview(URL.createObjectURL(next))
-    setPhase("reading")
-    await wait(1000)
-    setPhase("verifying")
-    const [answer] = await Promise.all([
-      verifyRequirement(pro.id, requirement, { provider: found.provider, reference: found.reference, issuedOn: found.issuedOn, expiresOn: found.expiresOn, file: next.name }),
-      wait(1100),
-    ])
-    if (!answer) return setPhase("pick")
+    const verify = async () => {
+      const saved = pro.compliance[requirement]?.verification
+      if (sample?.replay || (sample && saved?.result === "verified")) return saved
+      return verifyRequirement(pro.id, requirement, { ...found, file: next.name })
+    }
+    const checkFile = async () => {
+      setPhase("reading")
+      await wait(1000)
+      setPhase("verifying")
+      const [answer] = await Promise.all([verify(), wait(1100)])
+      return answer
+    }
+    const answer = signal ? await showSampleRenewal(signal, setPhase, verify) : await checkFile()
+    if (signal?.aborted) return
+    if (!answer) return setPhase(sample ? "failed" : "pick")
     if (answer.result !== "verified") {
       setReason(answer.reason)
       return setPhase("held")
     }
     setPhase("done")
+    if (sample) return
     await wait(1400)
     onClose()
   }
 
-  const read = phase === "verifying" || phase === "done" || phase === "held"
+  const startSample = useEffectEvent((signal: AbortSignal) => {
+    void take(certificateFile(pro, requirement, todayISO()), signal)
+  })
+  useEffect(() => {
+    if (!sample) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => startSample(controller.signal), 650)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [sample])
+
+  const read = phase === "verifying" || phase === "done" || phase === "held" || phase === "failed"
+  const prefix = !sample ? "Upload " : sample.replay ? "Replay · " : ""
   return (
-    <div className="ml-7 flex flex-col gap-3 rounded-lg border border-border bg-muted/40 p-3" data-tour="cert-upload">
+    <div className="ml-7 flex flex-col gap-3 rounded-lg border border-border bg-muted/40 p-3" data-tour="cert-upload" data-phase={phase} aria-live="polite">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-caption-1 font-semibold">Upload {pro.firstName}&apos;s {(CERT_TITLE[requirement] ?? "certificate").toLowerCase()}</span>
-        {phase === "pick" && (
+        <span className="text-caption-1 font-semibold">{prefix}{pro.firstName}&apos;s {(CERT_TITLE[requirement] ?? "certificate").toLowerCase()}</span>
+        {phase === "pick" && !sample && (
           <button type="button" className="rounded p-0.5 text-faded hover:text-foreground" onClick={onClose} aria-label="Cancel upload">
             <X className="size-3.5" />
           </button>
@@ -65,6 +88,7 @@ export function CertUpload({ pro, requirement, onClose }: { pro: Pro; requiremen
       {phase === "pick" ? (
         <button
           type="button"
+          disabled={!!sample}
           onClick={() => input.current?.click()}
           onDragOver={(e) => {
             e.preventDefault()
@@ -87,8 +111,8 @@ export function CertUpload({ pro, requirement, onClose }: { pro: Pro; requiremen
           <span className="text-caption-1 text-faded">Or click to choose a file</span>
         </button>
       ) : (
-        <div className="flex gap-3">
-          <div className="flex h-24 w-36 shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-background">
+        <div className={cn("flex gap-3", sample && "flex-col sm:flex-row")}>
+          <div className={cn("flex shrink-0 items-center justify-center overflow-hidden rounded-md border border-border bg-background", sample ? "aspect-[640/420] w-full sm:w-44" : "h-24 w-36")}>
             {preview ? (
               // eslint-disable-next-line @next/next/no-img-element
               <img src={preview} alt={file?.name ?? "Uploaded certificate"} className="size-full object-contain" />
@@ -97,18 +121,20 @@ export function CertUpload({ pro, requirement, onClose }: { pro: Pro; requiremen
             )}
           </div>
           <ol className="flex min-w-0 flex-1 flex-col gap-1.5 text-caption-1">
-            <Line state="done">Uploaded {file?.name}</Line>
-            <Line state={phase === "reading" ? "busy" : "done"}>
-              {read ? (
-                <>
-                  Iris read it: certificate {found.reference}
-                  {found.expiresOn ? `, valid to ${formatDateFull(found.expiresOn)}` : ""}
-                </>
-              ) : (
-                "Iris is reading the card"
-              )}
-            </Line>
-            {read && (
+            <Line state={phase === "uploading" ? "busy" : "done"}>{phase === "uploading" ? "Uploading" : "Uploaded"} {file?.name}</Line>
+            {phase !== "uploading" && (
+              <Line state={phase === "reading" ? "busy" : "done"}>
+                {read ? (
+                  <>
+                    Iris read it: certificate {found.reference}
+                    {found.expiresOn ? `, valid to ${formatDateFull(found.expiresOn)}` : ""}
+                  </>
+                ) : (
+                  "Iris is reading the card"
+                )}
+              </Line>
+            )}
+            {read && phase !== "failed" && (
               <Line state={phase === "verifying" ? "busy" : phase === "held" ? "held" : "done"}>
                 {phase === "verifying" ? "Checking it with the issuer" : phase === "held" ? `Waiting on Compass compliance: ${reason ?? "the issuer had no match"}` : "Verified with the issuer"}
               </Line>
@@ -127,7 +153,8 @@ export function CertUpload({ pro, requirement, onClose }: { pro: Pro; requiremen
           e.target.value = ""
         }}
       />
-      {phase === "held" && (
+      {phase === "failed" && <p className="text-caption-1 text-critical-fg">The check didn’t save. Close and try again.</p>}
+      {(phase === "held" || phase === "failed") && (
         <button type="button" className="self-end text-caption-1 font-medium text-faded hover:text-foreground" onClick={onClose}>
           Close
         </button>

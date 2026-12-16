@@ -1,5 +1,6 @@
 import { Pool } from "pg"
 
+import { compassDemo } from "@/lib/demo-mode"
 import type { DemoData } from "@/lib/types"
 
 /**
@@ -12,7 +13,7 @@ declare global {
   var __irisSchema: Promise<void> | undefined
 }
 
-export const hasDatabase = () => !!process.env.DATABASE_URL
+export const hasDatabase = () => !compassDemo && !!process.env.DATABASE_URL
 
 function pool() {
   globalThis.__irisPool ??= new Pool({

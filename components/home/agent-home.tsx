@@ -322,7 +322,7 @@ export function AgentHome() {
             <motion.div key="thread" {...fade} className="px-4 pt-6 pb-10 md:px-8">
               <div className="mx-auto flex w-full max-w-3xl flex-col gap-6">
                 <div className="-mb-2 flex">
-                  <Button variant="ghost" size="sm" className="-ml-2.5 text-muted-foreground" onClick={agent.clear}>
+                  <Button variant="ghost" size="sm" className="-ml-2.5 text-muted-foreground" onClick={agent.clear} data-tour="agent-today">
                     <ArrowLeft data-icon="inline-start" />
                     Today
                   </Button>

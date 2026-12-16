@@ -16,6 +16,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Textarea } from "@/components/ui/textarea"
 import { useData, useWorkspace } from "@/hooks/use-app"
 import { addDaysISO, formatClock, formatDateLong, formatDateShort, timeAgo, todayISO, weekEndISO } from "@/lib/dates"
+import { compassDemo } from "@/lib/demo-mode"
 import type { ApproveResult } from "@/lib/domain/commands"
 import { fullName, money, plural, round2 } from "@/lib/format"
 import { groupPhase, overCardAmount, rateCardOf } from "@/lib/metrics"
@@ -102,6 +103,7 @@ function Body({ t, onDone }: { t: Timesheet; onDone: () => void }) {
   const invoice = t.invoiceId ? data.invoices.find((i) => i.id === t.invoiceId) : undefined
   const theirs = useMemo(() => data.timesheets.filter((x) => x.proId === t.proId), [data.timesheets, t.proId])
   const checks = useTimesheetChecks(theirs).get(t.id) ?? []
+  const aboveCard = checks.some((c) => c.id === "above_card")
   const proposal = primaryProposal(checks)
   const [mode, setMode] = useState<Mode>("idle")
   const [moving, setMoving] = useState(false)
@@ -190,10 +192,10 @@ function Body({ t, onDone }: { t: Timesheet; onDone: () => void }) {
       toast("Withdrawn to Draft", { description: "Change the times, then submit it again." })
     })
   const expenseAmount = round2(Number(expense.amount) || 0)
-  const saveRate = () =>
+  const saveRate = (nextRate: number) =>
     run(async () => {
-      if (!(await setTimesheetRate(t.id, rateN))) return
-      toast.success(`Rate changed to ${money(rateN)}/hr`)
+      if (!(await setTimesheetRate(t.id, nextRate))) return
+      toast.success(`Rate changed to ${money(nextRate)}/hr`)
       setMode("idle")
     })
   const saveExpense = () =>
@@ -311,7 +313,7 @@ function Body({ t, onDone }: { t: Timesheet; onDone: () => void }) {
               ) : (
                 <>Billed at {money(t.billRate)}/hr</>
               )}
-              {canRate && mode !== "rate" && (
+              {!compassDemo && canRate && mode !== "rate" && (
                 <button type="button" className="ml-2 text-caption-1 font-medium text-faded underline-offset-4 hover:text-foreground hover:underline" onClick={() => (setRate(t.billRate.toFixed(2)), open("rate"))}>
                   Change
                 </button>
@@ -321,6 +323,14 @@ function Body({ t, onDone }: { t: Timesheet; onDone: () => void }) {
           </div>
           {overCard > 0 && cardRate !== undefined && (
             <span className="text-caption-1 font-medium text-critical-fg">{money(round2(t.billRate - cardRate))}/hr above the {money(cardRate)}/hr rate card</span>
+          )}
+          {aboveCard && isBuyer && canRate && cardRate !== undefined && mode === "idle" && (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <Button variant="outline" size="sm" disabled={busy} onClick={() => saveRate(cardRate)} data-tour="use-card-rate">
+                Use card rate · {money(cardRate)}/hr
+              </Button>
+              <span className="text-caption-1 text-faded">This timesheet only. Hours still need approval.</span>
+            </div>
           )}
           {t.tips > 0 && (
             <div className="flex items-baseline justify-between text-body-3 text-faded">
@@ -514,7 +524,7 @@ function Body({ t, onDone }: { t: Timesheet; onDone: () => void }) {
               <span className="absolute top-1/2 right-2.5 -translate-y-1/2 text-caption-1 text-faded">/hr</span>
             </span>
             <div className="flex gap-2">
-              <Button className="h-9 rounded-lg" disabled={busy || !(rateN >= 7.25 && rateN <= 500) || rateN === t.billRate} onClick={saveRate}>
+              <Button className="h-9 rounded-lg" disabled={busy || !(rateN >= 7.25 && rateN <= 500) || rateN === t.billRate} onClick={() => saveRate(rateN)}>
                 Save
               </Button>
               <Button variant="ghost" className="h-9 rounded-lg" onClick={() => setMode("idle")}>
@@ -584,7 +594,7 @@ function Body({ t, onDone }: { t: Timesheet; onDone: () => void }) {
           </div>
         )}
 
-        <section className="flex flex-col gap-3">
+        <section className="flex flex-col gap-3" data-tour="timesheet-history">
           <h3 className="text-body-2 font-bold">History</h3>
           <TimesheetHistory t={t} invoice={invoice} />
         </section>
@@ -614,12 +624,14 @@ function Body({ t, onDone }: { t: Timesheet; onDone: () => void }) {
                 <ArrowRightLeft className="size-4" /> Split by role
               </Button>
             )}
-            <More
-              items={[
-                ...(flagged && proposal ? [{ label: "Approve as billed", icon: Check, onSelect: () => open("as_billed", AS_BILLED_REASONS[0]) }] : []),
-                { label: "Correct the times", icon: Pencil, onSelect: () => open("correct", CORRECT_REASONS[0]) },
-              ]}
-            />
+            {!aboveCard && (
+              <More
+                items={[
+                  ...(flagged && proposal ? [{ label: "Approve as billed", icon: Check, onSelect: () => open("as_billed", AS_BILLED_REASONS[0]) }] : []),
+                  { label: "Correct the times", icon: Pencil, onSelect: () => open("correct", CORRECT_REASONS[0]) },
+                ]}
+              />
+            )}
           </span>
         </Actions>
       )}

@@ -7,6 +7,7 @@ import { AnimatePresence, motion } from "motion/react"
 import { useMemo, useState } from "react"
 import { toast } from "sonner"
 
+import { useAgentThreads } from "@/components/agent/agent-store"
 import { Logo } from "@/components/brand/logo"
 import { WorkspaceAvatar } from "@/components/brand/org-avatar"
 import { Tip } from "@/components/common/info-tip"
@@ -37,6 +38,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useData, useWorkspace } from "@/hooks/use-app"
 import { useSwitchWorkspace } from "@/hooks/use-switch-workspace"
 import { useUi } from "@/hooks/use-ui"
+import { compassDemo } from "@/lib/demo-mode"
 import { WORKSPACES, sublabelOf } from "@/lib/reference"
 import { useStore } from "@/lib/store"
 import type { Workspace } from "@/lib/types"
@@ -285,14 +287,16 @@ function UserMenu({ collapsed }: { collapsed: boolean }) {
           <DropdownMenuItem onSelect={() => router.push("/settings/company")}>
             <Settings /> Settings
           </DropdownMenuItem>
-          <DropdownMenuItem
-            onSelect={() => {
-              resetWelcome()
-              toast("Welcome tour reset", { description: "You'll see each workspace's welcome again." })
-            }}
-          >
-            <RotateCcw /> Replay welcome
-          </DropdownMenuItem>
+          {!compassDemo && (
+            <DropdownMenuItem
+              onSelect={() => {
+                resetWelcome()
+                toast("Welcome tour reset", { description: "You'll see each workspace's welcome again." })
+              }}
+            >
+              <RotateCcw /> Replay welcome
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem onSelect={() => setControlsOpen(true)}>
             <SlidersHorizontal /> Demo controls
           </DropdownMenuItem>
@@ -318,6 +322,10 @@ function UserMenu({ collapsed }: { collapsed: boolean }) {
             <AlertDialogAction
               onClick={async () => {
                 await resetDemo()
+                if (compassDemo) {
+                  const threads = useAgentThreads.getState()
+                  for (const id of Object.keys(threads.threads)) threads.clear(id)
+                }
                 router.push("/")
                 toast.success("Demo data reset")
               }}

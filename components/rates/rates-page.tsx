@@ -16,6 +16,7 @@ import { CitySelect } from "@/components/common/city-select"
 import { PillTabs } from "@/components/common/pill-tabs"
 import { StatusBadge } from "@/components/common/status-badge"
 import { Surface } from "@/components/common/surface"
+import { LiveRates } from "@/components/procurement/live-rates"
 import { RateChanges } from "@/components/rates/rate-changes"
 import { RateDialog } from "@/components/rates/rate-dialog"
 import { RateEquation } from "@/components/rates/rate-equation"
@@ -26,6 +27,7 @@ import { useData, useWorkspace } from "@/hooks/use-app"
 import { useUi } from "@/hooks/use-ui"
 import { downloadCsv, exportName, toCsv } from "@/lib/csv"
 import { dateOf, formatDateShort } from "@/lib/dates"
+import { compassDemo } from "@/lib/demo-mode"
 import { money, pct } from "@/lib/format"
 import { formatTimeToFill, metricsFor } from "@/lib/metrics"
 import { CITIES, POSITIONS, PROGRAM, city, locationsFor, policyFor, position, supplier } from "@/lib/reference"
@@ -60,6 +62,15 @@ export function ZipCell({ card }: { card: RateCard }) {
 /** Each supplier's price list by city. Suppliers upload their own; buyers see bill rates; Compass sees everything side by side. */
 export function RatesPage({ embedded = false }: { embedded?: boolean }) {
   const { ws } = useWorkspace()
+  if (compassDemo && ws.kind !== "buyer") {
+    return (
+      <>
+        <PageHeader className="pt-4" title="Rate Cards" eyebrow={ws.name} />
+        <LiveRates />
+        <RateChanges />
+      </>
+    )
+  }
   return ws.kind === "supplier" ? <MyRates embedded={embedded} /> : <RateComparison embedded={embedded} />
 }
 

@@ -15,6 +15,7 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet"
 import { UploadDialog } from "@/components/uploads/upload-dialog"
 import { useTour } from "@/hooks/use-tour"
 import { useUi } from "@/hooks/use-ui"
+import { compassDemo } from "@/lib/demo-mode"
 import { useStore } from "@/lib/store"
 
 /** Same frame as the app, so the first paint already looks like Iris while saved data loads. */
@@ -57,10 +58,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let cancelled = false
     useStore.getState().connect()
-    void Promise.all([useUi.persist.rehydrate(), useTour.persist.rehydrate()]).then(() => {
+    void Promise.all([useUi.persist.rehydrate(), !compassDemo && useTour.persist.rehydrate()]).then(() => {
       if (cancelled) return
       const url = new URL(window.location.href)
-      if (url.searchParams.has("tour")) {
+      if (url.searchParams.has("tour") || (compassDemo && url.pathname === "/")) {
         url.searchParams.delete("tour")
         window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`)
         useTour.getState().open()
@@ -131,7 +132,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <HelpDialog />
       <UploadDialog />
       <CommandPalette />
-      <WelcomeDialog />
+      {!compassDemo && <WelcomeDialog />}
       <AgentChat />
       <Tour />
     </div>

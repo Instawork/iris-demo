@@ -33,6 +33,7 @@ import { useSwitchWorkspace } from "@/hooks/use-switch-workspace"
 import { useTheme } from "@/hooks/use-theme"
 import { useUi } from "@/hooks/use-ui"
 import { formatDay, todayISO } from "@/lib/dates"
+import { compassDemo } from "@/lib/demo-mode"
 import { money } from "@/lib/format"
 import { inScope, invoiceTotal, prosFor } from "@/lib/metrics"
 import { WORKSPACES, buyer, location, position, supplier } from "@/lib/reference"
@@ -56,13 +57,13 @@ const ACTIONS: Record<PersonaKind, Action[]> = {
   supplier: [
     { id: "fill", label: "Fill open spots", icon: UserRoundCheck, href: "/shifts" },
     { id: "submit", label: "Submit hours", icon: Clock, href: "/timesheets" },
-    { id: "rates", label: "Update your rates", icon: BadgeDollarSign, href: "/procurement?tab=rates" },
+    ...(!compassDemo ? [{ id: "rates", label: "Update your rates", icon: BadgeDollarSign, href: "/procurement?tab=rates" }] : []),
     { id: "upload", label: "Upload a CSV", icon: Upload, upload: true },
   ],
   compass: [
     { id: "flagged", label: "Review anomalous invoices", icon: FileText, href: "/invoices?filter=flagged" },
-    { id: "sourcing", label: "Compare agencies and negotiate rates", icon: BadgeDollarSign, href: "/procurement" },
-    { id: "rates", label: "See live rate cards", icon: BadgeDollarSign, href: "/procurement?tab=rates" },
+    ...(!compassDemo ? [{ id: "sourcing", label: "Compare agencies and negotiate rates", icon: BadgeDollarSign, href: "/procurement" }] : []),
+    { id: "rates", label: "See live rate cards", icon: BadgeDollarSign, href: compassDemo ? "/rates" : "/procurement?tab=rates" },
     { id: "compliance", label: "Check worker compliance", icon: ShieldCheck, href: "/professionals" },
     { id: "upload", label: "Upload business activity", icon: Upload, upload: true },
   ],

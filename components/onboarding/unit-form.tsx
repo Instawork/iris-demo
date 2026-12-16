@@ -212,7 +212,7 @@ export function NewUnitPage() {
                 Every role here also needs
                 <InfoTip>On top of the background check, I-9, Compass orientation and each role&apos;s own certificates.</InfoTip>
               </span>
-              <div className="grid gap-x-6 sm:grid-cols-3">
+              <div className="grid gap-x-6 sm:grid-cols-3" data-tour="unit-requirements">
                 {EXTRA.map((r) => (
                   <CheckRow key={r.id} on={form.requires.includes(r.id)} onClick={() => set({ requires: toggle(form.requires, r.id) })}>
                     {r.label}
