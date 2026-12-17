@@ -47,7 +47,15 @@ test("the local rehearsal uses memory, keeps extras with the buyer and returns t
 test("the guided steps provide cues without performing work, with rate review before time approval", () => {
   assert.deepEqual(CHAPTER_ORDER.map((id) => CHAPTERS[id].label), compassAgenda.map((part) => part.title))
   assert.deepEqual(SCRIPT.filter((item) => item.kind === "chapter").map((part) => part.wsId), compassAgenda.map((part) => part.workspaceId))
-  assert.equal(STEPS.length, 30)
+  assert.equal(STEPS.length, 28)
+  const review = SCRIPT.findIndex((item) => item.id === "rates-5")
+  assert.ok(review > 0)
+  assert.equal(SCRIPT[review + 1].id, "chapter-shifts")
+  const rates = compassAgenda[0].steps.filter((step) => "entry" in step && step.entry === "/rates")
+  assert.equal(rates.length, 2)
+  assert.match(rates[1].target, /data-market="chi".*data-position="bartender"/)
+  assert.match(rates[1].instructions, /vendor allowance \(VA\)/i)
+  assert.doesNotMatch(JSON.stringify(compassAgenda[0]), /West Loop|loc-wla|rate.changes?|trace a change/i)
   for (const step of STEPS) {
     assert.ok(step.title && step.action)
     assert.doesNotMatch(`${step.title} ${step.body} ${step.action}`, /do it for me|send counters|scan a sign-in sheet/i)
@@ -166,7 +174,7 @@ test("leaving a sample partway through cancels its pending verification", async 
 test("page changes follow the agenda without opening a seeded or stale order", () => {
   const data = generateDemoData()
   const routes = (chapter: string) => STEPS.filter((step) => step.chapter === chapter).map((step) => destination(step.id, data))
-  assert.deepEqual(routes("rates"), ["/units", "/units/new", "/units/new", "/units/new", "/rates", "/rates", "/rates", "/rates"])
+  assert.deepEqual(routes("rates"), ["/units", "/units/new", "/units/new", "/units/new", "/rates", "/rates"])
   assert.deepEqual(routes("shifts"), ["/", "/", "/", "/"])
   assert.equal(destination("timesheets-0", data), "/timesheets")
   assert.deepEqual(routes("reporting"), ["/", "/", "/", "/reports/spend", "/reports/spend"])

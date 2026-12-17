@@ -3,6 +3,7 @@
 import { create } from "zustand"
 import { createJSONStorage, persist } from "zustand/middleware"
 
+import { compassDemo } from "@/lib/demo-mode"
 import type { RequirementId } from "@/lib/types"
 
 /** The counters and time when the tour began. Anything numbered at or above them, or done after it, is the player's own work. */
@@ -86,7 +87,7 @@ export const useTour = create<TourState>()(
       exit: () => set({ active: false, renewal: undefined }),
     }),
     {
-      name: "iris-tour-v3",
+      name: compassDemo ? "iris-compass-tour-v4" : "iris-tour-v3",
       storage: createJSONStorage(() => sessionStorage),
       skipHydration: true,
       partialize: ({ active, index, enteredAt, base, start, done, skipped, saved, proId, invoiceId, groupId, docId, sheetId }) => ({ active, index, enteredAt, base, start, done, skipped, saved, proId, invoiceId, groupId, docId, sheetId }),

@@ -14,6 +14,7 @@ import { Button } from "@/components/ui/button"
 import { useData, useWorkspace } from "@/hooks/use-app"
 import { downloadCsv, exportName, toCsv } from "@/lib/csv"
 import { formatTimestamp } from "@/lib/dates"
+import { compassDemo } from "@/lib/demo-mode"
 import { money } from "@/lib/format"
 import { CITIES, SUPPLIERS, city, citiesForBuyer, findSupplier, position } from "@/lib/reference"
 import type { RateChange } from "@/lib/types"
@@ -35,6 +36,10 @@ const SOURCE: Record<RateChange["source"], string> = {
 const delta = (c: RateChange) => (c.from && c.to && c.from.billRate ? c.to.billRate / c.from.billRate - 1 : undefined)
 
 export function RateChanges({ supplierId }: { supplierId?: string }) {
+  return compassDemo ? null : <RateChangeTable supplierId={supplierId} />
+}
+
+function RateChangeTable({ supplierId }: { supplierId?: string }) {
   const data = useData()
   const { ws } = useWorkspace()
   const isBuyer = ws.kind === "buyer"

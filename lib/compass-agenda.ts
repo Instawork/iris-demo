@@ -67,7 +67,7 @@ export const compassAgenda = [
   {
     chapter: "rates",
     title: "Onboarding",
-    detail: "Set up a Levy venue, then show Foodbuy how to compare contracted rates and trace a change.",
+    detail: "Set up a Levy venue, then compare agency rates and vendor allowances in Chicago.",
     workspaceId: "ws-compass",
     href: () => "/units",
     steps: [
@@ -103,7 +103,7 @@ export const compassAgenda = [
         advance: "unit-saved",
       },
       {
-        title: "What does a bartender cost?",
+        title: "Chicago bartender rates",
         entry: "/rates",
         instructions: "Foodbuy can compare worker pay, agency markup and the bill rate in one place.",
         action: "Expand Chicago, IL, then Bartender",
@@ -111,26 +111,11 @@ export const compassAgenda = [
         advance: { appears: '[data-market="chi"] [data-position="bartender"] > button[aria-expanded="true"]' },
       },
       {
-        title: "Rates for West Loop Arena",
+        title: "Compare agency terms",
         entry: "/rates",
-        instructions: "Narrow the list to agencies approved for the venue where Jordan will order shifts.",
-        action: "Location → West Loop Arena → Bartender",
-        target: '[data-tour="live-rates"]:not([data-unit="loc-wla"]) [data-slot="popover-trigger"], [data-unit="loc-wla"] [data-position="bartender"] > button',
-        advance: { appears: '[data-unit="loc-wla"] [data-position="bartender"] > button[aria-expanded="true"]' },
-      },
-      {
-        title: "Approved agency rates",
-        entry: "/rates",
-        instructions: "These are the agencies and bill rates Jordan can use when ordering a bartender at West Loop Arena.",
-        action: "Compare the agencies’ pay, markup and bill rate",
-        target: '[data-unit="loc-wla"] [data-position="bartender"]',
-      },
-      {
-        title: "Follow a rate change",
-        entry: "/rates",
-        instructions: "The history shows who changed the rate, when and how it was updated.",
-        action: "Compare the previous and current rates",
-        target: '[data-tour="rate-changes"]',
+        instructions: "Vendor allowance (VA) is the percentage of spend the agency returns to Compass at year end.",
+        action: "Compare the bill rates and VA, then click Next",
+        target: '[data-market="chi"] [data-position="bartender"]',
       },
     ],
   },

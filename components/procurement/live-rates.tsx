@@ -4,13 +4,14 @@ import { ChevronRight } from "lucide-react"
 import { useMemo, useState } from "react"
 
 import { SearchInput, SelectFilter } from "@/components/common/filters"
+import { InfoTip } from "@/components/common/info-tip"
 import { Surface, SurfaceHeader } from "@/components/common/surface"
 import { useData, useWorkspace } from "@/hooks/use-app"
 import { visibleRateCards } from "@/lib/compass-agenda"
 import { formatDateShort } from "@/lib/dates"
 import { compassDemo } from "@/lib/demo-mode"
 import { money, plural } from "@/lib/format"
-import { CITIES, LOCATIONS, POSITIONS, supplier } from "@/lib/reference"
+import { CITIES, LOCATIONS, POSITIONS, supplier, termsOf } from "@/lib/reference"
 import type { RateCard } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
@@ -60,7 +61,7 @@ export function LiveRates() {
   const positions = new Set(markets.flatMap((m) => m.positions.map((p) => p.positionId))).size
 
   return (
-    <Surface elevated className="overflow-x-auto" data-tour="live-rates" data-unit={unit?.id}>
+    <Surface elevated className="overflow-x-auto" data-tour="live-rates">
       <SurfaceHeader
         title="Live rate cards"
         description={`${plural(agencies, "agency", "agencies")} · ${plural(positions, "position")} · ${plural(markets.length, "market")}`}
@@ -167,21 +168,30 @@ function Positions({ market, rows, open, toggle }: { market: MarketRow; rows: Po
 }
 
 function Agencies({ cards }: { cards: RateCard[] }) {
+  const grid = compassDemo
+    ? "grid-cols-[minmax(140px,1fr)_84px_68px_84px_60px_90px]"
+    : "grid-cols-[minmax(160px,1fr)_100px_80px_100px_110px]"
   return (
-    <div className="mx-4 mb-3 overflow-hidden rounded-md border border-border bg-card">
-      <div className="grid grid-cols-[minmax(160px,1fr)_100px_80px_100px_110px] gap-4 px-3 py-1.5 text-caption-1 text-faded">
+    <div className="mx-4 mb-3 overflow-x-auto rounded-md border border-border bg-card">
+      <div className={cn("grid items-center gap-4 px-3 py-1.5 text-caption-1 text-faded", grid)}>
         <span>Agency</span>
         <span className="text-right">Worker pay</span>
         <span className="text-right">Markup</span>
         <span className="text-right">Bill rate</span>
+        {compassDemo && (
+          <span className="flex items-center justify-end gap-1">
+            VA <InfoTip label="Vendor allowance">The percentage of spend the agency returns to Compass at year end.</InfoTip>
+          </span>
+        )}
         <span className="text-right">Since</span>
       </div>
       {cards.map((c) => (
-        <div key={c.id} className="grid grid-cols-[minmax(160px,1fr)_100px_80px_100px_110px] items-center gap-4 border-t border-border/70 px-3 py-2 text-body-3">
+        <div key={c.id} className={cn("grid items-center gap-4 border-t border-border/70 px-3 py-2 text-body-3", grid)}>
           <span className="truncate font-medium">{supplier(c.supplierId).name}</span>
           <span className="text-right tabular">{money(c.proRate)}</span>
           <span className="text-right text-faded tabular">{c.markupPct}%</span>
           <span className="text-right font-semibold tabular">{money(c.billRate)}</span>
+          {compassDemo && <span className="text-right tabular">{termsOf(c.supplierId).vaPct}%</span>}
           <span className="text-right text-caption-1 text-faded">{formatDateShort(c.effectiveFrom)}</span>
         </div>
       ))}
