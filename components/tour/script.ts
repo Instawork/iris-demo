@@ -1601,6 +1601,10 @@ function manualScript(): TourItem[] {
         href: (ctx) => {
           if (entry === "posted-shift") return postedShift(ctx)
           if (entry === "spend-report") return spendReport(ctx) ?? "/reports/spend"
+          if (entry === "weekly-invoice") {
+            const group = tourWeek(ctx.data, "levy-chi")
+            return group ? `/invoices/groups/${group.id}` : "/invoices"
+          }
           if (typeof entry === "function") return entry(ctx.data)
           return entry ?? href(ctx)
         },
@@ -1618,6 +1622,7 @@ function manualScript(): TourItem[] {
             if (stage && stage !== "pick") return "Follow the certificate number and expiry date"
           }
           if (chapter === "reporting" && i === 0 && ctx.thread.length) return "Click Today to return to Iris Predicts"
+          if (entry === "weekly-invoice" && ctx.path === "/invoices") return "Open a weekly invoice and select Breakdown"
           if (goal === "attested" && openPro(ctx)?.compliance.i9?.verification?.result === "verified") return "Already attested. Review the timestamp in Documents."
           if (goal === "batch-approved" && ctx.params.get("filter") === "all") return "Review the approved amounts"
           return cue.action

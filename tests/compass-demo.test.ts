@@ -47,7 +47,7 @@ test("the local rehearsal uses memory, keeps extras with the buyer and returns t
 test("the guided steps provide cues without performing work, with rate review before time approval", () => {
   assert.deepEqual(CHAPTER_ORDER.map((id) => CHAPTERS[id].label), compassAgenda.map((part) => part.title))
   assert.deepEqual(SCRIPT.filter((item) => item.kind === "chapter").map((part) => part.wsId), compassAgenda.map((part) => part.workspaceId))
-  assert.equal(STEPS.length, 28)
+  assert.equal(STEPS.length, 29)
   const review = SCRIPT.findIndex((item) => item.id === "rates-5")
   assert.ok(review > 0)
   assert.equal(SCRIPT[review + 1].id, "chapter-shifts")
@@ -177,7 +177,7 @@ test("page changes follow the agenda without opening a seeded or stale order", (
   assert.deepEqual(routes("rates"), ["/units", "/units/new", "/units/new", "/units/new", "/rates", "/rates"])
   assert.deepEqual(routes("shifts"), ["/", "/", "/", "/"])
   assert.equal(destination("timesheets-0", data), "/timesheets")
-  assert.deepEqual(routes("reporting"), ["/", "/", "/", "/reports/spend", "/reports/spend"])
+  assert.deepEqual(routes("reporting").slice(0, -1), ["/", "/", "/", "/reports/spend", "/reports/spend"])
   assert.equal(destination("timesheets-1", { ...data, timesheets: [] }), "/timesheets")
   assert.equal(destination("workers-2", { ...data, pros: [] }), "/professionals?filter=not_compliant")
 })
@@ -370,6 +370,20 @@ for (const day of ["2026-12-16", "2026-12-19"]) {
     assert.equal(watch("extras-3", tip.data)({ data: approved.data }), true)
   })
 }
+
+test("one corporate invoice talking point opens a weekly breakdown with department charges", () => {
+  const data = generateDemoData()
+  const invoices = STEPS.filter((step) => destination(step.id, data).startsWith("/invoices"))
+  assert.equal(invoices.length, 1)
+  const [step] = invoices
+  assert.equal(step, STEPS.at(-1))
+  assert.equal(step.wsId, "ws-compass")
+  assert.equal(step.goal, undefined)
+  const group = data.invoiceGroups.find((g) => `/invoices/groups/${g.id}` === destination(step.id, data))
+  assert.ok(group?.week)
+  assert.ok(data.invoices.some((i) => group.invoiceIds.includes(i.id) && i.lines.some((l) => l.locationId === "loc-wla" && l.positionId === "bartender")))
+  assert.equal(destination(step.id, { ...data, invoiceGroups: [] }), "/invoices")
+})
 
 test("reporting follows only a fresh answer and the exact report period, then shows above-card spend", () => {
   const data = generateDemoData()

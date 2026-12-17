@@ -285,7 +285,7 @@ export const compassAgenda = [
   {
     chapter: "reporting",
     title: "Reporting and Iris Predicts",
-    detail: "Back with Priya at Compass, spot a risk on the dashboard and follow a question about spend into the agency report.",
+    detail: "Spot a staffing risk, compare agency spend and trace a weekly invoice down to a department.",
     workspaceId: "ws-compass",
     href: () => "/",
     steps: [
@@ -322,6 +322,13 @@ export const compassAgenda = [
         instructions: "Widen the view to 90 days. Non-compliant spend isolates the extra dollars billed above contracted rates.",
         action: "Point out Harbor’s above-card spend",
         target: '[data-tour="over-card"]',
+      },
+      {
+        title: "Weekly invoice breakdown",
+        entry: "weekly-invoice",
+        instructions: "Follow Sports & Leisure (super sector) → Levy (sector) through the region and district to the venue’s cost center.",
+        action: "Expand West Loop Arena to compare department hours and charges, then click Next",
+        target: '[data-tour="group-detail"] table, [data-tour="weekly-invoices"]',
       },
     ],
   },
