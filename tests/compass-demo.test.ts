@@ -14,13 +14,13 @@ import { eligiblePros, notifiedSuppliers } from "@/lib/domain/core"
 import { laborFlags } from "@/lib/labor"
 import { approvalChecks, rateCardOf, scopeOf } from "@/lib/metrics"
 import { predictionsFor } from "@/lib/predict"
-import { departmentsFor, location, position, rolesFor, syncDirectory, workspace } from "@/lib/reference"
+import { departmentsFor, location, position, rolesFor, syncDirectory, teamFor, workspace } from "@/lib/reference"
 import { reportPages, runReport } from "@/lib/reports"
 import { generateDemoData } from "@/lib/seed"
 import { primaryProposal, timesheetAmount, tippable } from "@/lib/timesheets"
 import { readDocument } from "@/lib/verification"
 import { navFor } from "@/components/shell/nav-config"
-import { CHAPTER_ORDER, CHAPTERS, SCRIPT, STEPS, rehearsalCertificate, rehearsalText, watchRehearsalStep, type TourContext } from "@/components/tour/script"
+import { CHAPTER_ORDER, CHAPTERS, SCRIPT, STEPS, canContinueRehearsal, rehearsalCertificate, rehearsalText, watchRehearsalStep, type TourContext } from "@/components/tour/script"
 import { hasDatabase } from "@/server/db"
 
 const as = (id: string) => ({ ws: workspace(id), now: new Date().toISOString() })
@@ -31,12 +31,15 @@ test("the local rehearsal uses memory, keeps extras with the buyer and returns t
   assert.deepEqual(generateDemoData().sourcing, [])
   assert.deepEqual(compassAgenda.map((part) => [part.title, part.workspaceId]), [
     ["Onboarding", "ws-compass"],
-    ["Shift creation", "ws-levy"],
+    ["Shift Creation", "ws-levy"],
     ["Timesheets", "ws-levy"],
-    ["Tips and expenses", "ws-levy"],
+    ["Tips and Expenses", "ws-levy"],
     ["Compliance", "ws-metro"],
-    ["Reporting and Iris Predicts", "ws-compass"],
+    ["Reporting", "ws-compass"],
   ])
+  const corporate = workspace("ws-compass")
+  assert.equal(corporate.user.firstName, "Laura")
+  assert.equal(teamFor(corporate).find((member) => member.role === "Program admin")?.name, corporate.user.name)
   for (const part of compassAgenda) {
     const nav = navFor(workspace(part.workspaceId))
     assert.ok(nav.some((item) => item.href === "/rates"))
@@ -44,26 +47,27 @@ test("the local rehearsal uses memory, keeps extras with the buyer and returns t
   }
 })
 
-test("the guided steps provide cues without performing work, with rate review before time approval", () => {
+test("the agenda uses title-only cues without click instructions, with rate review before the hours decision", () => {
   assert.deepEqual(CHAPTER_ORDER.map((id) => CHAPTERS[id].label), compassAgenda.map((part) => part.title))
   assert.deepEqual(SCRIPT.filter((item) => item.kind === "chapter").map((part) => part.wsId), compassAgenda.map((part) => part.workspaceId))
-  assert.equal(STEPS.length, 29)
+  assert.equal(STEPS.length, 28)
   const review = SCRIPT.findIndex((item) => item.id === "rates-5")
   assert.ok(review > 0)
   assert.equal(SCRIPT[review + 1].id, "chapter-shifts")
   const rates = compassAgenda[0].steps.filter((step) => "entry" in step && step.entry === "/rates")
   assert.equal(rates.length, 2)
   assert.match(rates[1].target, /data-market="chi".*data-position="bartender"/)
-  assert.match(rates[1].instructions, /vendor allowance \(VA\)/i)
+  assert.match(rates[1].title, /VA/)
   assert.doesNotMatch(JSON.stringify(compassAgenda[0]), /West Loop|loc-wla|rate.changes?|trace a change/i)
   for (const step of STEPS) {
-    assert.ok(step.title && step.action)
-    assert.doesNotMatch(`${step.title} ${step.body} ${step.action}`, /do it for me|send counters|scan a sign-in sheet/i)
+    assert.ok(step.title && !step.action && !step.body)
+    assert.doesNotMatch(step.label, /click|tour|attest|accrual|issuer|sample/i)
     assert.ok(!step.skip && !step.fill && !step.onDone && !step.done && !step.needs && !step.clicks)
   }
   const targets = compassAgenda[2].steps.map((step) => step.target)
   const rate = targets.indexOf('[data-tour="use-card-rate"]')
-  assert.ok(rate >= 0 && rate < targets.indexOf('[data-tour="accept-proposal"]'))
+  assert.ok(rate >= 0 && rate < targets.findIndex((t) => t.includes("accept-proposal") && t.includes("reject-proposal")))
+  assert.equal(cue("timesheets-2").label, "Harbor’s submitted hours")
 })
 
 const cue = (id: string) => STEPS.find((s) => s.id === id)!
@@ -100,7 +104,7 @@ test("presenter text stays scoped to the selected example, screen and workspace"
   }
   assert.deepEqual(text("rates-2", "/units", "ws-compass"), [])
   assert.deepEqual(text("rates-2", "/units/new", "ws-levy"), [])
-  assert.deepEqual(text("shifts-0", "/", "ws-levy"), [["#home-composer", compassAgenda[1].steps[0].instructions]])
+  assert.deepEqual(text("shifts-0", "/", "ws-levy"), [["#home-composer", compassAgenda[1].steps[0].prompt]])
   assert.deepEqual(text("shifts-0", "/", "ws-compass"), [])
   assert.deepEqual(text("shifts-1", "/", "ws-levy"), [])
   assert.deepEqual(text("timesheets-1", "/timesheets", "ws-levy"), [])
@@ -141,7 +145,7 @@ test("only Keisha’s card can start the sample; closing before verification can
   assert.equal(progress({ data: saved.data, params: new URLSearchParams("filter=not_compliant") }), true)
 })
 
-test("even an instant save waits for the upload, reading and issuer-check animations", async (t) => {
+test("even an instant save waits for upload, reading and verification", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] })
   const shown: string[] = []
   const result = showSampleRenewal(new AbortController().signal, (phase) => shown.push(phase), async () => {
@@ -177,7 +181,7 @@ test("page changes follow the agenda without opening a seeded or stale order", (
   assert.deepEqual(routes("rates"), ["/units", "/units/new", "/units/new", "/units/new", "/rates", "/rates"])
   assert.deepEqual(routes("shifts"), ["/", "/", "/", "/"])
   assert.equal(destination("timesheets-0", data), "/timesheets")
-  assert.deepEqual(routes("reporting").slice(0, -1), ["/", "/", "/", "/reports/spend", "/reports/spend"])
+  assert.deepEqual(routes("reporting").slice(0, -1), ["/", "/", "/", "/reports/spend"])
   assert.equal(destination("timesheets-1", { ...data, timesheets: [] }), "/timesheets")
   assert.equal(destination("workers-2", { ...data, pros: [] }), "/professionals?filter=not_compliant")
 })
@@ -230,13 +234,13 @@ test("new locations show only their approved, priced roles; an agency sees only 
   }
 })
 
-for (const day of ["2026-12-16", "2026-12-18"]) {
+for (const day of ["2026-12-16", "2026-12-18", "2026-12-19"]) {
   test(`manual request, timesheet review and agency compliance on ${day}`, (t) => {
     t.mock.timers.enable({ apis: ["Date"], now: instantAt(day, "14:00").getTime() })
     assert.equal(todayISO(), day)
     const data = generateDemoData()
     const buyer = as("ws-levy")
-    const { draft } = parseAgentShift(compassAgenda[1].steps[0].instructions, "levy-chi")
+    const { draft } = parseAgentShift(compassAgenda[1].steps[0].prompt, "levy-chi")
     assert.ok(draft)
     assert.equal(draft.date, addDaysISO(day, 1))
     assert.equal(paidHours(draft.start, draft.end, draft.breakMins), 6.5)
@@ -296,9 +300,16 @@ for (const day of ["2026-12-16", "2026-12-18"]) {
     const fix = primaryProposal(approvalChecks(rated.data, changed))
     assert.ok(fix?.clockIn && fix.clockOut)
     assert.equal(fix.hours, 8)
+    const decision = cue("timesheets-2")
+    assert.equal(canContinueRehearsal(decision, visit(decision.id, rated.data)), false)
+    const accepted = runCommand("approveTimesheets", rated.data, buyer, { ids: [sheet.id], reason: "Accepted Harbor’s submitted hours" })
+    assert.equal(accepted.data.timesheets.find((t) => t.id === sheet.id)?.hours, 9.5)
+    assert.equal(watch(decision.id, rated.data)({ data: accepted.data }), true)
+    assert.equal(canContinueRehearsal(decision, visit(decision.id, accepted.data)), true)
+    assert.equal(destination("timesheets-3", accepted.data), `/timesheets?filter=done&ts=${sheet.id}`)
     const corrected = runCommand("correctTimesheet", rated.data, buyer, { id: sheet.id, clockIn: fix.clockIn, clockOut: fix.clockOut, breakMins: fix.breakMins, reason: fix.reason })
     const final = corrected.data.timesheets.find((row) => row.id === sheet.id)!
-    assert.deepEqual(final.history.slice(-3).map((h) => h.action), ["rated", "corrected", "approved"])
+    assert.deepEqual(final.history.slice(sheet.history.length, sheet.history.length + 3).map((h) => h.action), ["rated", "corrected", "approved"])
     assert.equal(final.hours, 8)
     assert.equal(watch("timesheets-2", rated.data)({ data: corrected.data, params: new URLSearchParams() }), true)
     assert.equal(destination("timesheets-3", corrected.data), `/timesheets?filter=done&ts=${sheet.id}`)
@@ -385,12 +396,12 @@ test("one corporate invoice talking point opens a weekly breakdown with departme
   assert.equal(destination(step.id, { ...data, invoiceGroups: [] }), "/invoices")
 })
 
-test("reporting follows only a fresh answer and the exact report period, then shows above-card spend", () => {
+test("reporting keeps above-card spend in last week’s report, then goes straight to the invoice", () => {
   const data = generateDemoData()
   const ws = workspace("ws-compass")
   assert.ok(predictionsFor(data, ws).length)
   assert.equal(cue("reporting-0").label, "Iris Predicts")
-  const spec = parseReportRequest(compassAgenda[5].steps[1].instructions, ws)!
+  const spec = parseReportRequest(compassAgenda[5].steps[1].prompt, ws)!
   const reply = reportReply(data, spec, ws)
   const thread: TourContext["thread"] = [{ id: 3, from: "agent", ...reply }]
   assert.ok(reply.report?.rows.length)
@@ -400,8 +411,8 @@ test("reporting follows only a fresh answer and the exact report period, then sh
   assert.equal(open({ path: "/reports/spend" }, false), false)
   assert.equal(open(visit("reporting-3", data, { thread }), false), true)
   assert.equal(destination("reporting-3", data, { thread }), reply.actions[0].href)
-  assert.equal(destination("reporting-4", data, { thread }), "/reports/spend")
+  assert.match(destination("reporting-4", data, { thread }), /^\/invoices\/groups\//)
   const spend = reportPages("compass").find((page) => page.id === "spend")!
-  const harbor = runReport(data, spend.table, scopeOf(ws)).groups.find((g) => g.key === "harbor")
+  const harbor = runReport(data, { ...spend.table, period: spec.period, from: spec.from, to: spec.to }, scopeOf(ws)).groups.find((g) => g.key === "harbor")
   assert.ok((harbor?.values.overCard ?? 0) > 0)
 })

@@ -1,13 +1,69 @@
 "use client"
 
-import { Bar, BarChart, CartesianGrid, Cell, Line, LineChart, XAxis, YAxis } from "recharts"
+import { Bar, BarChart, CartesianGrid, Cell, LabelList, Line, LineChart, XAxis, YAxis } from "recharts"
 
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from "@/components/ui/chart"
+import { money, moneyCompact, round2 } from "@/lib/format"
 import { supplier } from "@/lib/reference"
 import { chartRows, formatValue, isTimeDimension, measureInfo, type ReportResult } from "@/lib/reports"
 import type { ReportMeasure } from "@/lib/types"
 
 const SINGLE = "var(--brand-strong)"
+
+const spendConfig = {
+  remaining: { label: "Other spend", color: SINGLE },
+  overCard: { label: measureInfo("overCard").label, color: "var(--critical)" },
+} satisfies ChartConfig
+
+export function AgencySpendChart({ result }: { result: ReportResult }) {
+  const rows = result.groups.map(({ label, values }) => {
+    const spend = values.spend ?? 0
+    const overCard = values.overCard ?? 0
+    return { label, spend, remaining: round2(spend - overCard), overCard }
+  })
+
+  return (
+    <div className="overflow-x-auto">
+      <ChartContainer config={spendConfig} className="w-full" style={{ height: 260, minWidth: 64 + rows.length * 112 }}>
+        <BarChart data={rows} margin={{ top: 40, right: 4, left: 4, bottom: 0 }} accessibilityLayer>
+          <CartesianGrid vertical={false} stroke="var(--grid)" />
+          <XAxis dataKey="label" interval={0} tickLine={false} axisLine={false} tickMargin={10} fontSize={12} />
+          <YAxis tickLine={false} axisLine={false} width={56} tickFormatter={moneyCompact} fontSize={12} />
+          <ChartTooltip
+            cursor={{ fill: "var(--hover)", radius: 6 }}
+            content={
+              <ChartTooltipContent
+                labelFormatter={(label, payload) => `${label} · ${money(payload[0].payload.spend)} total`}
+                formatter={(value, name) => {
+                  const item = spendConfig[name as keyof typeof spendConfig]
+                  return (
+                    <div className="flex w-full items-center justify-between gap-4">
+                      <span className="flex items-center gap-1.5 text-faded">
+                        <span className="size-2 rounded-[3px]" style={{ background: item.color }} />
+                        {item.label}
+                      </span>
+                      <span className="font-semibold tabular">{money(Number(value))}</span>
+                    </div>
+                  )
+                }}
+              />
+            }
+          />
+          <Bar dataKey="remaining" stackId="spend" fill={spendConfig.remaining.color} maxBarSize={80} isAnimationActive={false} />
+          <Bar dataKey="overCard" stackId="spend" fill={spendConfig.overCard.color} maxBarSize={80} isAnimationActive={false}>
+            <LabelList
+              dataKey="overCard"
+              position="top"
+              fill="var(--critical-fg)"
+              fontWeight={600}
+              formatter={(value) => Number(value) > 0 ? `${money(Number(value))} above card` : ""}
+            />
+          </Bar>
+        </BarChart>
+      </ChartContainer>
+    </div>
+  )
+}
 
 /** Weeks and months read as a trend left to right; everything else ranks as horizontal bars. */
 export function ReportChart({ result, measure }: { result: ReportResult; measure: ReportMeasure }) {

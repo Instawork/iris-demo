@@ -3,7 +3,7 @@ import { differenceInCalendarDays, format } from "date-fns"
 import { addDaysISO, formatDateShort, instantAt, parseDate, todayISO, wallClock, weekStartISO } from "@/lib/dates"
 import { hours as formatHours, money, moneyCompact, moneyWhole, pct } from "@/lib/format"
 import { formatTimeToFill, groupPhase, inScope, overCardAmount, rateCardOf } from "@/lib/metrics"
-import { BUYERS, WORKSPACES, buyer, city, findCity, findLocation, findPosition, findSupplier, location, orgOf, position, supplier } from "@/lib/reference"
+import { BUYERS, WORKSPACES, buyer, city, findCity, findLocation, findPosition, findSupplier, location, orgOf, position, programManager, supplier } from "@/lib/reference"
 import { hoursAboveClock, timesheetAmount } from "@/lib/timesheets"
 import type { DemoData, ReportDimension, ReportFilterKey, ReportMeasure, ReportPeriod, ReportSchedule, ReportSpec, ReportView, SavedReport, Scope, Workspace } from "@/lib/types"
 
@@ -674,7 +674,7 @@ export const measureLabel = (page: ReportPage, m: ReportMeasure) => page.labels?
 /** Every organization starts with its three pages saved, so each can be emailed. Compass already sends spend every Monday. */
 export function defaultReports(now: string): SavedReport[] {
   const at = new Date(now)
-  const weekly: ReportSchedule = { cadence: "weekly", time: "07:00", recipients: ["Priya Raman", "Tom Becker"] }
+  const weekly: ReportSchedule = { cadence: "weekly", time: "07:00", recipients: [programManager.name, "Tom Becker"] }
   const sent = lastSend(weekly, at)
   const orgs = new Map<string, Workspace>()
   for (const w of WORKSPACES.filter((x) => !x.approves?.length)) if (!orgs.has(orgOf(w))) orgs.set(orgOf(w), w)
@@ -684,7 +684,7 @@ export function defaultReports(now: string): SavedReport[] {
       description: page.info,
       org,
       view: page.id,
-      createdBy: w.kind === "compass" ? "Priya Raman" : w.user.name,
+      createdBy: w.user.name,
       spec: page.table,
       ...(org === "compass" && page.id === "spend" ? { schedule: { ...weekly, ...(sent ? { lastSentAt: sent.toISOString() } : {}) } } : {}),
     })),

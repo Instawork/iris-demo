@@ -4,7 +4,7 @@ import { addDaysISO, hhmmFromMinutes, minutesOf, paidHours, todayISO, weekStartI
 import { compassDemo } from "@/lib/demo-mode"
 import { billFrom, round2, roundTo } from "@/lib/format"
 import { createRandom, hashString, type Random } from "@/lib/random"
-import { CITIES, LOCATIONS, POSITIONS, SUPPLIERS, city, emptyDirectory, location, position, requirementsFor, supplier, syncDirectory, termsOf } from "@/lib/reference"
+import { CITIES, LOCATIONS, POSITIONS, SUPPLIERS, city, emptyDirectory, location, position, programManager, requirementsFor, supplier, syncDirectory, termsOf } from "@/lib/reference"
 import { lineOf, weeklyGroups } from "@/lib/domain/invoicing"
 import { seedRateLog } from "@/lib/rate-log"
 import { defaultReports } from "@/lib/reports"
@@ -1279,7 +1279,7 @@ function generateUploads(counters: Counters, today: string): Upload[] {
   const fix = (value: string) => ({ value, label: value })
   const levy = { uploadedBy: "Jordan Ellis", actorKind: "buyer" as const, buyerId: "levy-chi" }
   const chartwells = { uploadedBy: "Alicia Moreno", actorKind: "buyer" as const, buyerId: "chartwells-south" }
-  const compass = { uploadedBy: "Priya Raman", actorKind: "compass" as const }
+  const compass = { uploadedBy: programManager.name, actorKind: "compass" as const }
   const instawork = { uploadedBy: "Marcus Lee", actorKind: "supplier" as const, supplierId: "instawork" }
   const crewline = { uploadedBy: "Devon Brooks", actorKind: "supplier" as const, supplierId: "crewline" }
   const harbor = { uploadedBy: "Renee Park", actorKind: "supplier" as const, supplierId: "harbor" }

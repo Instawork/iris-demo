@@ -15,6 +15,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Textarea } from "@/components/ui/textarea"
 import { useData, useWorkspace } from "@/hooks/use-app"
+import { concertSheet } from "@/lib/compass-agenda"
 import { addDaysISO, formatClock, formatDateLong, formatDateShort, timeAgo, todayISO, weekEndISO } from "@/lib/dates"
 import { compassDemo } from "@/lib/demo-mode"
 import type { ApproveResult } from "@/lib/domain/commands"
@@ -104,7 +105,6 @@ function Body({ t, onDone }: { t: Timesheet; onDone: () => void }) {
   const theirs = useMemo(() => data.timesheets.filter((x) => x.proId === t.proId), [data.timesheets, t.proId])
   const checks = useTimesheetChecks(theirs).get(t.id) ?? []
   const aboveCard = checks.some((c) => c.id === "above_card")
-  const proposal = primaryProposal(checks)
   const [mode, setMode] = useState<Mode>("idle")
   const [moving, setMoving] = useState(false)
   const group = data.groups.find((g) => g.id === t.groupId)
@@ -123,6 +123,8 @@ function Body({ t, onDone }: { t: Timesheet; onDone: () => void }) {
 
   const isBuyer = kind === "buyer" && ws.buyerId === t.buyerId
   const isAgency = kind === "supplier" && ws.supplierId === t.supplierId
+  const clockCheck = compassDemo && isBuyer && concertSheet(data)?.id === t.id ? checks.find((c) => c.id === "above_clock") : undefined
+  const proposal = clockCheck ? clockCheck.proposal : primaryProposal(checks)
   const canRate = rateOpen(data, t) && (isAgency || (isBuyer && !!group && groupPhase(group) === "past"))
   const rateN = round2(Number(rate) || 0)
   const weekEnd = weekEndISO(t.date)
@@ -162,8 +164,9 @@ function Body({ t, onDone }: { t: Timesheet; onDone: () => void }) {
   }
 
   const approve = () => run(async () => approved(await approveTimesheets([t.id])))
-  const acceptProposal = (p: Proposal) =>
-    run(async () => approved(await correctTimesheet(t.id, { clockIn: p.clockIn!, clockOut: p.clockOut!, breakMins: p.breakMins }, p.reason)))
+  const acceptFiled = () => run(async () => approved(await approveTimesheets([t.id], `Accepted ${sup.shortName}'s filed proposal for ${t.hours} hrs`)))
+  const applyCorrection = (p: Proposal, reason = p.reason) =>
+    run(async () => approved(await correctTimesheet(t.id, { clockIn: p.clockIn!, clockOut: p.clockOut!, breakMins: p.breakMins }, reason)))
   const approveAsBilled = () => run(async () => approved(await approveTimesheets([t.id], [reason, note.trim()].filter(Boolean).join(". "))))
   const correct = () => run(async () => approved(await correctTimesheet(t.id, times, [reason, note.trim()].filter(Boolean).join(". "))))
   const reject = () =>
@@ -432,7 +435,7 @@ function Body({ t, onDone }: { t: Timesheet; onDone: () => void }) {
                 </li>
               ))}
             </ul>
-            {proposal && (
+            {!clockCheck && proposal && (
               <Panel>
                 <span className="flex items-baseline justify-between gap-3">
                   <span className="text-body-3 font-semibold">Iris proposes</span>
@@ -457,7 +460,7 @@ function Body({ t, onDone }: { t: Timesheet; onDone: () => void }) {
             <Textarea value={note} onChange={(e) => setNote(e.target.value)} placeholder="Our supervisor saw them leave at 12:30am." className="min-h-16 rounded-lg bg-background text-body-3" />
             <div className="flex gap-2">
               <Button className="h-9 rounded-lg bg-critical hover:bg-critical/90" disabled={busy || !reason} onClick={reject}>
-                Reject
+                {clockCheck ? "Send back" : "Reject"}
               </Button>
               <Button variant="ghost" className="h-9 rounded-lg" onClick={() => setMode("idle")}>
                 Cancel
@@ -602,8 +605,27 @@ function Body({ t, onDone }: { t: Timesheet; onDone: () => void }) {
 
       {mode === "idle" && isBuyer && t.status === "pending_approval" && (
         <Actions>
-          {proposal ? (
-            <Button className="h-9 gap-1.5 rounded-lg" disabled={busy} onClick={() => acceptProposal(proposal)} data-tour="accept-proposal">
+          {clockCheck ? (
+            proposal ? (
+              <div className="flex flex-wrap gap-2">
+                <Button className="h-9 gap-1.5 rounded-lg" disabled={busy} onClick={acceptFiled} data-tour="accept-proposal">
+                  Accept
+                </Button>
+                <Button
+                  variant="outline"
+                  className="h-9 gap-1.5 rounded-lg"
+                  disabled={busy}
+                  onClick={() => applyCorrection(proposal, `Rejected ${sup.shortName}'s filed proposal. ${proposal.reason}`)}
+                  data-tour="reject-proposal"
+                >
+                  Reject
+                </Button>
+              </div>
+            ) : (
+              <span className="text-body-3 text-faded">Use the card rate before deciding on {sup.shortName}’s hours.</span>
+            )
+          ) : proposal ? (
+            <Button className="h-9 gap-1.5 rounded-lg" disabled={busy} onClick={() => applyCorrection(proposal)} data-tour="accept-proposal">
               <Check className="size-4" /> Approve at {proposal.hours.toFixed(2)} hrs
             </Button>
           ) : !flagged ? (
@@ -615,9 +637,11 @@ function Body({ t, onDone }: { t: Timesheet; onDone: () => void }) {
               Approve as billed
             </Button>
           )}
-          <Button variant="outline" className="h-9 gap-1.5 rounded-lg" onClick={() => open("reject", flagged ? REJECT_REASONS[0] : REJECT_REASONS[1])}>
-            <X className="size-4" /> Reject
-          </Button>
+          {!clockCheck && (
+            <Button variant="outline" className="h-9 gap-1.5 rounded-lg" onClick={() => open("reject", flagged ? REJECT_REASONS[0] : REJECT_REASONS[1])}>
+              <X className="size-4" /> Reject
+            </Button>
+          )}
           <span className="ml-auto flex items-center gap-1">
             {slot && (
               <Button variant="ghost" className="h-9 gap-1.5 rounded-lg text-faded" onClick={() => setMoving(true)} data-tour="split-role">
@@ -627,7 +651,9 @@ function Body({ t, onDone }: { t: Timesheet; onDone: () => void }) {
             {!aboveCard && (
               <More
                 items={[
-                  ...(flagged && proposal ? [{ label: "Approve as billed", icon: Check, onSelect: () => open("as_billed", AS_BILLED_REASONS[0]) }] : []),
+                  ...(clockCheck
+                    ? [{ label: `Send back to ${sup.shortName}`, icon: Undo2, onSelect: () => open("reject", REJECT_REASONS[0]) }]
+                    : flagged && proposal ? [{ label: "Approve as billed", icon: Check, onSelect: () => open("as_billed", AS_BILLED_REASONS[0]) }] : []),
                   { label: "Correct the times", icon: Pencil, onSelect: () => open("correct", CORRECT_REASONS[0]) },
                 ]}
               />

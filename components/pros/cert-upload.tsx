@@ -6,6 +6,7 @@ import { useEffect, useEffectEvent, useRef, useState } from "react"
 import type { SampleRenewal } from "@/hooks/use-tour"
 import { CERT_TITLE, certificateFile, showSampleRenewal, type CertificateProgress } from "@/lib/certificate"
 import { formatDateFull, todayISO } from "@/lib/dates"
+import { compassDemo } from "@/lib/demo-mode"
 import { useStore } from "@/lib/store"
 import type { Pro, RequirementId } from "@/lib/types"
 import { cn } from "@/lib/utils"
@@ -15,10 +16,17 @@ type Phase = "pick" | CertificateProgress | "done" | "held" | "failed"
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
-/**
- * The agency uploads the worker's card, Iris reads it, then checks it with the issuer. The row turns green when the
- * issuer confirms it; anything the issuer can't match waits on Compass compliance.
- */
+function verificationProgress(phase: Phase, reason?: string) {
+  if (compassDemo) {
+    if (phase === "verifying") return "Checking the number format and dates"
+    if (phase === "held") return `${reason ?? "Verification pending"}. Waiting for Compass compliance review.`
+    return "Verification recorded"
+  }
+  if (phase === "verifying") return "Checking it with the issuer"
+  if (phase === "held") return `Waiting on Compass compliance: ${reason ?? "the issuer had no match"}`
+  return "Verified with the issuer"
+}
+
 export function CertUpload({ pro, requirement, onClose, sample }: { pro: Pro; requirement: RequirementId; onClose: () => void; sample?: SampleRenewal }) {
   const verifyRequirement = useStore((s) => s.verifyRequirement)
   const input = useRef<HTMLInputElement>(null)
@@ -78,7 +86,10 @@ export function CertUpload({ pro, requirement, onClose, sample }: { pro: Pro; re
   return (
     <div className="ml-7 flex flex-col gap-3 rounded-lg border border-border bg-muted/40 p-3" data-tour="cert-upload" data-phase={phase} aria-live="polite">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-caption-1 font-semibold">{prefix}{pro.firstName}&apos;s {(CERT_TITLE[requirement] ?? "certificate").toLowerCase()}</span>
+        <span className="text-caption-1 font-semibold">
+          {prefix}{pro.firstName}&apos;s {(CERT_TITLE[requirement] ?? "certificate").toLowerCase()}
+          {compassDemo && !sample && " · Simulated verification"}
+        </span>
         {phase === "pick" && !sample && (
           <button type="button" className="rounded p-0.5 text-faded hover:text-foreground" onClick={onClose} aria-label="Cancel upload">
             <X className="size-3.5" />
@@ -107,8 +118,14 @@ export function CertUpload({ pro, requirement, onClose, sample }: { pro: Pro; re
           data-tour="cert-dropzone"
         >
           <Upload className="size-5 text-faded" />
-          <span className="text-body-3 font-medium">Drop a photo or PDF of the card</span>
-          <span className="text-caption-1 text-faded">Or click to choose a file</span>
+          {sample ? (
+            <span className="text-body-3 font-medium">Preparing upload</span>
+          ) : (
+            <>
+              <span className="text-body-3 font-medium">Drop a photo or PDF of the card</span>
+              <span className="text-caption-1 text-faded">Or click to choose a file</span>
+            </>
+          )}
         </button>
       ) : (
         <div className={cn("flex gap-3", sample && "flex-col sm:flex-row")}>
@@ -126,9 +143,11 @@ export function CertUpload({ pro, requirement, onClose, sample }: { pro: Pro; re
               <Line state={phase === "reading" ? "busy" : "done"}>
                 {read ? (
                   <>
-                    Iris read it: certificate {found.reference}
-                    {found.expiresOn ? `, valid to ${formatDateFull(found.expiresOn)}` : ""}
+                    {compassDemo ? "Certificate" : "Iris read it: certificate"} {found.reference}
+                    {found.expiresOn ? `, ${compassDemo ? "expires" : "valid to"} ${formatDateFull(found.expiresOn)}` : ""}
                   </>
+                ) : compassDemo ? (
+                  "Reading card details"
                 ) : (
                   "Iris is reading the card"
                 )}
@@ -136,7 +155,7 @@ export function CertUpload({ pro, requirement, onClose, sample }: { pro: Pro; re
             )}
             {read && phase !== "failed" && (
               <Line state={phase === "verifying" ? "busy" : phase === "held" ? "held" : "done"}>
-                {phase === "verifying" ? "Checking it with the issuer" : phase === "held" ? `Waiting on Compass compliance: ${reason ?? "the issuer had no match"}` : "Verified with the issuer"}
+                {verificationProgress(phase, reason)}
               </Line>
             )}
           </ol>

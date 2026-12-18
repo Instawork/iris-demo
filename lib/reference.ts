@@ -1,3 +1,4 @@
+import { compassDemo } from "@/lib/demo-mode"
 import type { Buyer, City, ContractTerms, Department, Directory, Location, Position, RequirementId, SectorPolicy, Supplier, Workspace } from "@/lib/types"
 
 /** Program rules Compass sets for every supplier on Iris. */
@@ -403,6 +404,14 @@ export const REQUIREMENTS: { id: RequirementId; label: string; short: string; de
   },
 ]
 
+const programFirstName = compassDemo ? "Laura" : "Priya"
+export const programManager = {
+  name: `${programFirstName} Raman`,
+  firstName: programFirstName,
+  title: "Flexible Labor Program Manager",
+  email: `${programFirstName.toLowerCase()}.raman@compass.example`,
+}
+
 const SHIPPED_WORKSPACES: Workspace[] = [
   {
     id: "ws-levy",
@@ -434,7 +443,7 @@ const SHIPPED_WORKSPACES: Workspace[] = [
     kind: "compass",
     name: "Compass Group USA",
     sublabel: "Program office",
-    user: { name: "Priya Raman", firstName: "Priya", title: "Flexible Labor Program Manager", email: "priya.raman@compass.example" },
+    user: programManager,
   },
   {
     id: "ws-crewline",
@@ -503,7 +512,7 @@ const TEAMS: Record<string, TeamMember[]> = {
     { name: "Priya Nair", title: "Finance Manager", role: "Finance" },
   ],
   compass: [
-    { name: "Priya Raman", title: "Flexible Labor Program Manager", role: "Program admin" },
+    { name: programManager.name, title: programManager.title, role: "Program admin" },
     { name: "Tom Becker", title: "Accounts Payable Lead", role: "Finance" },
     { name: "Lena Ortiz", title: "Compliance Manager", role: "Compliance" },
   ],

@@ -1471,19 +1471,16 @@ function withItem(p: Pro, requirement: RequirementId, item: ComplianceItem): Pro
   return allDone && p.status === "onboarding" ? { ...p, compliance, status: "active", rating: 0 } : { ...p, compliance }
 }
 
-/**
- * The agency attests a document and Iris checks it with whoever issued it. A match clears the Pro. Anything Iris
- * can't confirm stays pending, so the Pro is held off shifts, until Compass compliance looks at it.
- */
+/** Record the agency's submission. Documents that fail the simulated check wait for Compass compliance. */
 function verifyRequirement(
   data: DemoData,
   ctx: CommandContext,
   input: { proId: string; requirement: RequirementId; provider: string; reference: string; issuedOn: string; expiresOn?: string; file?: string; attested: boolean },
 ): Outcome<{ result: Verification["result"]; reason?: string }> {
   const pro = need(data.pros.find((p) => p.id === input?.proId), "That worker doesn't exist")
-  if (!isCompass(ctx.ws) && !isSupplier(ctx.ws, pro.supplierId)) forbid("Only the worker's agency can attest their documents.")
+  if (!isCompass(ctx.ws) && !isSupplier(ctx.ws, pro.supplierId)) forbid(compassDemo ? "Only the worker’s agency or Compass can record verification." : "Only the worker's agency can attest their documents.")
   const requirement = REQUIREMENT_IDS.includes(input.requirement) ? input.requirement : fail("Unknown requirement")
-  if (input.attested !== true) fail("Attest the document before Iris checks it.")
+  if (input.attested !== true) fail(compassDemo ? "Verify the document before submitting it." : "Attest the document before Iris checks it.")
   const provider = str(input.provider, "Who issued it", 60)
   const reference = str(input.reference, "The reference number", 40).trim()
   const issuedOn = typeof input.issuedOn === "string" && DATE.test(input.issuedOn) ? input.issuedOn : fail("Add the date on the document")
@@ -1504,7 +1501,13 @@ function verifyRequirement(
     ...done(data, { result: check.result, ...(check.result === "needs_review" ? { reason: check.reason } : {}) }, { pros: data.pros.map((p) => (p.id === pro.id ? withItem(p, requirement, item) : p)) }),
     notices:
       check.result === "needs_review"
-        ? [{ text: `Iris couldn't verify ${fullName(pro)}'s ${label.toLowerCase()} with ${provider}. It's waiting on Compass compliance.`, tone: "warning", workspaceIds: ["ws-compass"] }]
+        ? [{
+            text: compassDemo
+              ? `${fullName(pro)}’s ${label} needs review by Compass compliance.`
+              : `Iris couldn't verify ${fullName(pro)}'s ${label.toLowerCase()} with ${provider}. It's waiting on Compass compliance.`,
+            tone: "warning",
+            workspaceIds: ["ws-compass"],
+          }]
         : undefined,
   }
 }

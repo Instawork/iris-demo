@@ -481,7 +481,7 @@ function renewalTitle(ctx: TourContext) {
     case "pick": return "Upload the new card"
     case "uploading": return "Uploading the certificate"
     case "reading": return "Iris reads the card"
-    case "verifying": return "Checking with the issuer"
+    case "verifying": return "Checking certificate details"
     case "done": return "Food handler card verified"
     case "saved": return "Keisha’s renewed card"
     case "held": return "Waiting for review"
@@ -1482,6 +1482,29 @@ function spendReport(ctx: TourContext) {
 
 const route = (ctx: TourContext) => ctx.params.size ? `${ctx.path}?${ctx.params}` : ctx.path
 
+/** A return visit may have no action left, e.g. a timesheet that is already approved. */
+export function canContinueRehearsal(step: TourStep, ctx: TourContext) {
+  switch (step.goal) {
+    case undefined:
+    case "concert-opened":
+    case "sheet-closed":
+    case "profile-closed":
+      return true
+    case "food-handler":
+      return ["done", "saved"].includes(renewalStage(ctx) ?? "")
+    case "attested":
+      return openPro(ctx)?.compliance.i9?.verification?.result === "verified"
+    case "rate-saved":
+    case "hours-approved": {
+      const sheet = concertSheet(ctx.data)
+      return sheet?.status === "approved" || sheet?.status === "invoiced" ||
+        (step.goal === "rate-saved" && !!sheet?.history.some((h) => h.action === "rated"))
+    }
+    default:
+      return false
+  }
+}
+
 /** Capture the starting record once. A previous run, a failed save or another worker's update cannot finish this visit. */
 export function watchRehearsalStep(step: TourStep, start: TourContext, present = (selector: string) => !!one(selector)) {
   const goal = step.goal
@@ -1554,7 +1577,7 @@ export function watchRehearsalStep(step: TourStep, start: TourContext, present =
         if (!before || !after || before.status !== "pending_approval") return false
         const changes = after.history.slice(before.history.length)
         if (goal === "rate-saved") return changes.some((h) => h.action === "rated") && after.billRate !== before.billRate
-        return changes.some((h) => h.action === "corrected") && changes.some((h) => h.action === "approved")
+        return (after.status === "approved" || after.status === "invoiced") && changes.some((h) => h.action === "approved")
       }
       case "expense-saved":
       case "tip-saved":
@@ -1588,7 +1611,7 @@ function manualScript(): TourItem[] {
     const href = (ctx: TourContext) => part.href(ctx.data)
     items.push({ kind: "chapter", id: `chapter-${chapter}`, chapter, wsId, title, shows: detail, href })
     for (const [i, cue] of steps.entries()) {
-      const prompt = cue.target === "#home-composer"
+      const prompt = "prompt" in cue ? cue.prompt : undefined
       const entry = "entry" in cue ? cue.entry : undefined
       const goal = "advance" in cue ? cue.advance : undefined
       items.push({
@@ -1611,22 +1634,7 @@ function manualScript(): TourItem[] {
         placement: goal === "food-handler" ? "left" : undefined,
         title: goal === "food-handler" ? renewalTitle : cue.title,
         label: cue.title,
-        body: prompt ? undefined : cue.instructions,
-        example: prompt ? () => cue.instructions : undefined,
-        action: (ctx) => {
-          if (goal === "food-handler") {
-            const stage = renewalStage(ctx)
-            if (stage === "done") return "Show the new expiry date, then close the profile"
-            if (stage === "saved") return "Review the saved check or replay the upload"
-            if (stage === "held" || stage === "failed") return "Review the result before continuing"
-            if (stage && stage !== "pick") return "Follow the certificate number and expiry date"
-          }
-          if (chapter === "reporting" && i === 0 && ctx.thread.length) return "Click Today to return to Iris Predicts"
-          if (entry === "weekly-invoice" && ctx.path === "/invoices") return "Open a weekly invoice and select Breakdown"
-          if (goal === "attested" && openPro(ctx)?.compliance.i9?.verification?.result === "verified") return "Already attested. Review the timestamp in Documents."
-          if (goal === "batch-approved" && ctx.params.get("filter") === "all") return "Review the approved amounts"
-          return cue.action
-        },
+        example: prompt ? () => prompt : undefined,
         targets: () => {
           if (prompt) return [COMPOSER()]
           if (goal === "shift-posted" || goal === "report-opened") return [last(cue.target)]

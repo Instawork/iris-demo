@@ -12,12 +12,13 @@ import { InfoTip, Tip } from "@/components/common/info-tip"
 import { PageHeader } from "@/components/common/page-header"
 import { Surface } from "@/components/common/surface"
 import { LocationTree } from "@/components/reports/location-tree"
-import { ReportChart } from "@/components/reports/report-chart"
+import { AgencySpendChart, ReportChart } from "@/components/reports/report-chart"
 import { ScheduleDialog } from "@/components/reports/schedule-dialog"
 import { Button } from "@/components/ui/button"
 import { useData, useWorkspace } from "@/hooks/use-app"
 import { downloadCsv, exportName, toCsv } from "@/lib/csv"
 import { formatClockShort, formatTimestamp } from "@/lib/dates"
+import { compassDemo } from "@/lib/demo-mode"
 import { scopeOf } from "@/lib/metrics"
 import {
   FILTERS,
@@ -60,16 +61,18 @@ export function ReportPageView({ view }: { view: ReportView }) {
   const params = useSearchParams()
   const [scheduling, setScheduling] = useState(false)
   const page = reportPages(ws.kind).find((p) => p.id === view)!
+  const compassSpend = compassDemo && view === "spend"
   const query = useMemo(() => queryFromParams(new URLSearchParams(params.toString())), [params])
   const scope = useMemo(() => scopeOf(ws), [ws])
   const table = useMemo(() => withQuery(page.table, query), [page, query])
   const result = useMemo(() => runReport(data, table, scope), [data, table, scope])
   const trend = useMemo(() => {
     if (!page.trend) return undefined
+    if (compassSpend) return result
     const spec = withQuery(page.trend, query)
     const short = daysIn(periodRange(spec)) <= 14
     return runReport(data, short ? { ...spec, groupBy: page.trend.splitBy!, splitBy: undefined } : spec, scope)
-  }, [data, page, query, scope])
+  }, [compassSpend, data, page, query, result, scope])
   const saved = reportsFor(data, ws).find((r) => r.view === view)
   const go = (next: Partial<PageQuery>) => router.replace(pageHref(view, { ...query, ...next }), { scroll: false })
   const download = () => downloadCsv(exportName(page.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")), toCsv(csvRows(result)))
@@ -80,7 +83,7 @@ export function ReportPageView({ view }: { view: ReportView }) {
       <PageHeader
         className="pt-4"
         title={page.label}
-        description={page.info}
+        description={compassSpend ? (ws.kind === "supplier" ? "What you billed each buyer, including charges above the rate card." : "What each agency billed, including any spend above its rate card.") : page.info}
         actions={
           <>
             <FilterChips filters={query.filters} onRemove={(key) => go({ filters: { ...query.filters, [key]: [] } })} />
@@ -97,7 +100,7 @@ export function ReportPageView({ view }: { view: ReportView }) {
                 }
               >
                 <Button variant="outline" onClick={() => setScheduling(true)} data-tour="report-schedule">
-                  <CalendarClock /> {saved.schedule ? "Emailed weekly" : "Email it"}
+                  <CalendarClock /> {compassDemo ? "Schedule" : saved.schedule ? "Emailed weekly" : "Email it"}
                 </Button>
               </Tip>
             )}
@@ -113,7 +116,7 @@ export function ReportPageView({ view }: { view: ReportView }) {
         </Surface>
       ) : (
         <>
-          {trend ? <TrendCard page={page} result={result} trend={trend} /> : <Totals page={page} result={result} />}
+          {trend ? <TrendCard page={page} result={result} trend={trend} compassSpend={compassSpend} /> : <Totals page={page} result={result} />}
           <ResultTable page={page} result={result} canOpenAgency={ws.kind !== "supplier"} onOpenAgency={(id) => router.push(`/agencies/${id}`)} />
         </>
       )}
@@ -182,7 +185,7 @@ function Totals({ page, result }: { page: ReportPage; result: ReportResult }) {
   )
 }
 
-function TrendCard({ page, result, trend }: { page: ReportPage; result: ReportResult; trend: ReportResult }) {
+function TrendCard({ page, result, trend, compassSpend }: { page: ReportPage; result: ReportResult; trend: ReportResult; compassSpend: boolean }) {
   const m = trend.spec.measures[0]
   const weekly = trend.spec.groupBy === "week"
   return (
@@ -195,6 +198,13 @@ function TrendCard({ page, result, trend }: { page: ReportPage; result: ReportRe
           <span className="text-featured-2 font-semibold tabular">{formatValue(m, result.total[m])}</span>
           <Change m={m} result={result} />
         </div>
+        {compassSpend && (
+          <div className="flex items-center gap-1.5 pt-1 text-caption-1 text-faded">
+            <span className="size-2 rounded-[3px] bg-critical" />
+            Includes <span className="font-semibold tabular text-critical-fg">{formatValue("overCard", result.total.overCard)}</span> in non-compliant spend
+            <InfoTip label="About non-compliant spend">{measureInfo("overCard").info}</InfoTip>
+          </div>
+        )}
         {weekly && trend.series.length > 0 && (
           <div className="flex max-w-[60%] flex-wrap justify-end gap-x-4 gap-y-1.5 pt-1">
             {trend.series.map((s) => (
@@ -207,7 +217,7 @@ function TrendCard({ page, result, trend }: { page: ReportPage; result: ReportRe
         )}
       </div>
       <div className="px-3 pt-4 pb-4">
-        <ReportChart result={trend} measure={m} />
+        {compassSpend ? <AgencySpendChart result={result} /> : <ReportChart result={trend} measure={m} />}
       </div>
     </Surface>
   )

@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { ChevronRight, CircleHelp, Menu, Moon, PanelLeft, Play, Plus, Search, Sun, Upload } from "lucide-react"
+import { ChevronRight, CircleHelp, List, Menu, Moon, PanelLeft, Play, Plus, Search, Sun, Upload } from "lucide-react"
 import { Fragment, useMemo } from "react"
 
 import { SIDES, SideBadge } from "@/components/common/side-badge"
@@ -128,12 +128,12 @@ export function Topbar({ scrolled }: { scrolled: boolean }) {
         </Button>
         <Tooltip>
           <TooltipTrigger asChild>
-            <Button variant="ghost" className="h-8 gap-1.5 rounded-lg px-2.5 text-body-3 text-faded" onClick={() => useTour.getState().open()} aria-label="Guided tour">
-              <Play className="size-3.5" />
-              <span className="hidden lg:inline">Guided tour</span>
+            <Button variant="ghost" className="h-8 gap-1.5 rounded-lg px-2.5 text-body-3 text-faded" onClick={() => useTour.getState().open()} aria-label={compassDemo ? "Agenda" : "Guided tour"}>
+              {compassDemo ? <List className="size-4" /> : <Play className="size-3.5" />}
+              <span className="hidden lg:inline">{compassDemo ? "Agenda" : "Guided tour"}</span>
             </Button>
           </TooltipTrigger>
-          <TooltipContent side="bottom">{compassDemo ? "Open the four-part demo agenda" : "A 5-minute walkthrough of Iris"}</TooltipContent>
+          <TooltipContent side="bottom">{compassDemo ? "Open agenda" : "A 5-minute walkthrough of Iris"}</TooltipContent>
         </Tooltip>
         <ThemeToggle />
         <Tooltip>

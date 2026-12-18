@@ -1,13 +1,9 @@
 import { addDaysISO, formatDateFull } from "@/lib/dates"
+import { compassDemo } from "@/lib/demo-mode"
 import { hashString } from "@/lib/random"
 import type { RequirementId } from "@/lib/types"
 
-/**
- * How Iris checks each kind of document before it clears a Pro: who issues it, what reference identifies it, and how
- * long it lasts. Background checks, training and certifications are verified with whoever issued them. Work authorization is the
- * agency's to attest, as the employer that completes the I-9. The provider lookups are simulated in the demo; what
- * passes and what gets held for Compass are the rules Iris applies.
- */
+/** Provider names are demo data. Checks use the submitted reference format and dates, not an external lookup. */
 
 export interface DocumentCheck {
   providers: string[]
@@ -15,9 +11,9 @@ export interface DocumentCheck {
   issuedLabel: string
   /** Renewable documents last this long from the day they're issued. */
   validYears?: number
-  /** The agency attests it. Anything else Iris asks the issuer for directly. */
+  /** The employer records its own verification. */
   attested?: boolean
-  /** The worker's card is uploaded first, and Iris reads it before checking the issuer. */
+  /** The worker's card is uploaded before verification. */
   uploaded?: boolean
 }
 
@@ -31,7 +27,7 @@ export const CHECKS: Record<RequirementId, DocumentCheck> = {
   i9: {
     providers: ["Form I-9"],
     reference: { label: "Form", placeholder: "I-9", pattern: /^I-9$/ },
-    issuedLabel: "Attested on",
+    issuedLabel: compassDemo ? "Verified on" : "Attested on",
     attested: true,
   },
   orientation: {
@@ -62,19 +58,19 @@ export const expiryFor = (requirement: RequirementId, issuedOn: string) => {
 
 export type CheckResult = { result: "verified" } | { result: "needs_review"; reason: string }
 
-/** What the provider says about the document, or that the agency attested it. */
+/** Decide whether the submitted details need review. */
 export function checkDocument(requirement: RequirementId, doc: { provider: string; reference: string; issuedOn: string; expiresOn?: string }, today: string): CheckResult {
   const check = CHECKS[requirement]
   const reference = doc.reference.trim()
-  if (!check.providers.includes(doc.provider)) return { result: "needs_review", reason: `Iris doesn't check ${doc.provider} documents yet` }
-  if (!check.reference.pattern.test(reference)) return { result: "needs_review", reason: `${doc.provider} has no record of ${reference || "that reference"}` }
-  if (doc.issuedOn > today) return { result: "needs_review", reason: `${doc.provider} shows it issued later than the date given` }
+  if (!check.providers.includes(doc.provider)) return { result: "needs_review", reason: compassDemo ? "Unrecognized document source" : `Iris doesn't check ${doc.provider} documents yet` }
+  if (!check.reference.pattern.test(reference)) return { result: "needs_review", reason: compassDemo ? `Unexpected ${check.reference.label.toLowerCase()} format` : `${doc.provider} has no record of ${reference || "that reference"}` }
+  if (doc.issuedOn > today) return { result: "needs_review", reason: compassDemo ? "Issue date is in the future" : `${doc.provider} shows it issued later than the date given` }
   const expires = doc.expiresOn ?? expiryFor(requirement, doc.issuedOn)
-  if (expires && expires <= today) return { result: "needs_review", reason: `${doc.provider} shows it expired ${formatDateFull(expires)}` }
+  if (expires && expires <= today) return { result: "needs_review", reason: compassDemo ? `Expired ${formatDateFull(expires)}` : `${doc.provider} shows it expired ${formatDateFull(expires)}` }
   return { result: "verified" }
 }
 
-/** What the issuer has on file for a Pro. Stable for one Pro and document, so a retry finds the same thing. */
+/** Simulated document details stay the same for retries on the same day. */
 export function readDocument(requirement: RequirementId, proId: string, today: string) {
   const check = CHECKS[requirement]
   const n = hashString(`${proId}:${requirement}`)

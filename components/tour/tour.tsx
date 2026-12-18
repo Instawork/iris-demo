@@ -16,6 +16,7 @@ import {
   SCRIPT,
   STEPS,
   advance,
+  canContinueRehearsal,
   completeRehearsalText,
   completeRehearsalUpload,
   handedOff,
@@ -396,6 +397,17 @@ export function Tour() {
     document.documentElement.toggleAttribute("data-tour-on", active && !compassDemo)
     return () => document.documentElement.removeAttribute("data-tour-on")
   }, [active])
+  useEffect(() => {
+    if (!compassDemo || !active) return
+    const exit = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || e.isComposing || e.repeat) return
+      e.preventDefault()
+      e.stopPropagation()
+      useTour.getState().exit()
+    }
+    window.addEventListener("keydown", exit, true)
+    return () => window.removeEventListener("keydown", exit, true)
+  }, [active])
   return (
     <>
       <AnimatePresence mode="wait">{item && item.kind !== "step" && <CardScreen key={item.id} item={item} index={index} />}</AnimatePresence>
@@ -490,7 +502,7 @@ function rehearsalDialog(step: TourStep) {
   if (previous?.kind === "step" && typeof previous.goal === "object") return previous.goal.appears
 }
 
-/** Move the presenter, not the data. Staying on the same URL preserves open forms and dialogs. */
+/** Move the presenter, not the data. A manual jump out of a dialog cancels it without submitting. */
 async function navigateManual(index: number, push: (href: string) => void, finish?: "done" | "skipped") {
   const tour = useTour.getState()
   const current = SCRIPT[tour.index]
@@ -500,6 +512,10 @@ async function navigateManual(index: number, push: (href: string) => void, finis
   const stillHere = () => run === jumps && useTour.getState().active && useTour.getState().index === tour.index && useTour.getState().enteredAt === tour.enteredAt
   if (commandsInFlight()) await commandsSettled()
   if (!stillHere()) return
+  if (!finish && current.kind === "step" && current !== item) {
+    const dialog = rehearsalDialog(current)
+    if (dialog) document.querySelector<HTMLButtonElement>(`${dialog} [data-slot="dialog-close"]`)?.click()
+  }
   if (item.kind === "step") {
     const store = useStore.getState()
     if (store.workspaceId !== item.wsId) await store.setWorkspace(item.wsId)
@@ -514,14 +530,19 @@ async function navigateManual(index: number, push: (href: string) => void, finis
       if (!stillHere()) return
     }
     const ctx = contextNow()
-    // A jump can't manufacture an open dialog, an unsent draft or a report answer.
-    if (!finish && !(current.kind === "step" && index === tour.index + 1)) {
+    // Forward skips unavailable screens. Back and agenda jumps land at the action that opens them.
+    if (!finish) {
+      const forward = current.kind === "step" && index === tour.index + 1
       const dialog = rehearsalDialog(item)
-      if (dialog && !document.querySelector(dialog)) index--
-      if (item.goal === "shift-posted" && !ctx.thread.some((m) => m.actions?.some((a) => a.kind === "create-shift"))) index--
-      if (item.goal === "report-opened" && !document.querySelector('[data-tour="agent-link"][href^="/reports/spend"]')) index--
-      item = SCRIPT[index]
-      if (item.kind !== "step") return
+      const missingDraft = item.goal === "shift-posted" && !ctx.thread.some((m) => m.actions?.some((a) => a.kind === "create-shift"))
+      const missingAnswer = item.goal === "report-opened" && !ctx.thread.some((m) => m.actions?.some((a) => a.kind === "link" && a.href.startsWith("/reports/spend")))
+      if ((dialog && !document.querySelector(dialog)) || missingDraft || missingAnswer) {
+        if (forward && missingDraft && byId("shifts-2")?.href(ctx) === "/") return openPart("timesheets")
+        index += forward ? 1 : -1
+        item = SCRIPT[index]
+        if (item.kind === "chapter") return openPart(item.chapter)
+        if (item.kind !== "step") return
+      }
     }
     let href = item.href(ctx)
     if (item.chapter === "extras" && href === "/timesheets") {
@@ -534,7 +555,7 @@ async function navigateManual(index: number, push: (href: string) => void, finis
     }
     if ((item.id === "shifts-2" || item.id === "shifts-3") && href === "/") {
       if (finish) {
-        toast("Choose Create and send first. To skip this example, use the right arrow.")
+        toast("Create the shift first or choose another section from the agenda.")
         return
       }
       if (current.id === "shifts-1") return openPart("timesheets")
@@ -1024,7 +1045,7 @@ function StepScreen({ step }: { step: TourStep }) {
         data-tour-layer
         inert={coversDocument}
         onPointerDown={stop}
-        className="fixed top-0 left-0 z-[60] w-[340px] max-w-[calc(100vw-24px)]"
+        className={cn("fixed top-0 left-0 z-[60] max-w-[calc(100vw-24px)]", compassDemo ? "w-[304px]" : "w-[340px]")}
         initial={{ opacity: 0, x: pos.x, y: pos.y + 10 }}
         animate={{ opacity: showCard && mine ? 1 : 0, x: pos.x, y: pos.y }}
         transition={SPRING}
@@ -1159,35 +1180,55 @@ function StepCard({
   const lost = mode === "lost"
   const preparing = mode === "preparing"
   const renewal = step.goal === "food-handler" ? renewalStage(ctx) : undefined
-  const uploading = renewal === "uploading" || renewal === "reading" || renewal === "verifying"
-  const talkingPoint = !step.goal || step.goal === "concert-opened" || step.goal === "sheet-closed" || step.goal === "profile-closed" || renewal === "done"
   const [parts, setParts] = useState(false)
   const played = useTour((s) => s.done)
+  const section = STEPS.filter((s) => s.chapter === step.chapter)
+  const currentStep = section.indexOf(step)
+  const uploading = renewal === "uploading" || renewal === "reading" || renewal === "verifying"
+  const next = compassDemo && !parts && canContinueRehearsal(step, ctx)
+  const forward = next ? onNext : onAhead
+  const navigate = useEffectEvent((back: boolean) => back ? onBack() : forward())
+  useEffect(() => {
+    if (!compassDemo || parts || uploading) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
+      if (e.key === "Enter") {
+        if (!next || ownsEnter(e.target) || e.target instanceof HTMLInputElement) return
+      } else if ((e.key !== "ArrowLeft" && e.key !== "ArrowRight") || ownsKeys(e.target)) return
+      if (commandsInFlight() || SCRIPT[useTour.getState().index] !== step) return
+      e.preventDefault()
+      e.stopPropagation()
+      if (!e.repeat) navigate(e.key === "ArrowLeft")
+    }
+    window.addEventListener("keydown", onKey, true)
+    return () => window.removeEventListener("keydown", onKey, true)
+  }, [next, parts, step, uploading])
 
   return (
     <div
       role="dialog"
-      aria-label={`Guided tour: ${title}`}
-      className="overflow-hidden rounded-2xl bg-foreground text-background shadow-overlay ring-1 ring-black/10 dark:ring-white/10"
+      aria-label={compassDemo ? title : `Guided tour: ${title}`}
+      className={cn("overflow-hidden rounded-2xl bg-foreground text-background shadow-overlay ring-1 ring-black/10 dark:ring-white/10", compassDemo && "pb-2")}
     >
-      <div className="flex items-center gap-2 pt-3 pr-2 pl-4">
+      <div className={cn("flex items-center gap-2 pr-2 pl-4", compassDemo ? "pt-1.5" : "pt-3")}>
         <span className="flex min-w-0 flex-1">
           <button
             type="button"
             onClick={() => setParts((v) => !v)}
+            aria-label={compassDemo ? `Agenda: ${meta.short}` : undefined}
             aria-expanded={parts}
             className="-ml-1.5 flex min-w-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[12px] font-medium whitespace-nowrap text-background/60 transition-colors outline-none hover:bg-background/10 hover:text-background focus-visible:ring-2 focus-visible:ring-brand/60"
           >
-            <Icon className="size-3.5 shrink-0 text-brand dark:text-brand-foreground" strokeWidth={2.2} />
+            {!compassDemo && <Icon className="size-3.5 shrink-0 text-brand dark:text-brand-foreground" strokeWidth={2.2} />}
             <span className="truncate">{meta.short}</span>
             <ChevronDown className={cn("size-3 shrink-0 transition-transform", parts && "rotate-180")} />
           </button>
         </span>
-        <SideBadge kind={workspace(step.wsId).kind} onDark size="sm" />
+        {!compassDemo && <SideBadge kind={workspace(step.wsId).kind} onDark size="sm" />}
         <button
           type="button"
           onClick={() => useTour.getState().exit()}
-          aria-label="Exit tour"
+          aria-label={compassDemo ? "Exit" : "Exit tour"}
           className="flex size-7 shrink-0 items-center justify-center rounded-md text-background/50 transition-colors outline-none hover:bg-background/10 hover:text-background focus-visible:ring-2 focus-visible:ring-brand/60"
         >
           <X className="size-4" />
@@ -1206,6 +1247,33 @@ function StepCard({
               if (s.id !== step.id) onJump(indexOf(s.id))
             }}
           />
+        ) : compassDemo ? (
+          <>
+            <div className="flex min-h-6 items-center gap-2 px-4">
+              <h2 className="flex-1 text-[15px] leading-snug font-semibold tracking-tight text-balance">{title}</h2>
+              {step.goal === "food-handler" && (!renewal || renewal === "pick" || renewal === "saved") && (
+                <button type="button" onClick={onAdvance} className="rounded-md bg-background/10 px-2 py-1 text-[13px] font-medium hover:bg-background/20">
+                  {ctx.params.has("pro") ? "Upload" : "Open record"}
+                </button>
+              )}
+            </div>
+            <div className="mt-1.5 flex items-center gap-0.5 pr-2 pl-4" role="group" aria-label="Step navigation">
+              <span className="mr-3 flex flex-1 gap-1" aria-hidden="true">
+                {section.map((s, i) => (
+                  <span key={s.id} className={cn("h-1 flex-1 rounded-full transition-colors", i <= currentStep ? "bg-brand" : "bg-background/20")} />
+                ))}
+              </span>
+              <StepArrow label="Previous step" disabled={!canBack || uploading} onClick={onBack}>
+                <ChevronLeft className="size-4" />
+              </StepArrow>
+              <span className="min-w-8 text-center text-[12px] font-medium text-background/65 tabular-nums">
+                {currentStep + 1} / {section.length}
+              </span>
+              <StepArrow label="Next step" disabled={uploading} onClick={forward}>
+                <ChevronRight className="size-4" />
+              </StepArrow>
+            </div>
+          </>
         ) : done ? (
           <motion.div
             key="done"
@@ -1255,22 +1323,18 @@ function StepCard({
           </motion.div>
         )}
 
-      <div className="flex items-center gap-3 px-4 pt-3.5 pb-3.5">
+      {!compassDemo && <div className="flex items-center gap-3 px-4 pt-3.5 pb-3.5">
         <span className="-ml-1.5 flex items-center gap-1">
           <StepArrow label={again ? "Start this step again" : "Previous step"} disabled={!canBack} onClick={onBack}>
             <ChevronLeft className="size-4" />
           </StepArrow>
           <PartBars chapter={step.chapter} stepId={step.id} onStep={(s) => s.id !== step.id && onJump(indexOf(s.id))} />
-          <StepArrow label={done ? "Next" : "Skip to the next step"} disabled={uploading} onClick={onAhead}>
+          <StepArrow label={done ? "Next" : "Skip to the next step"} onClick={onAhead}>
             <ChevronRight className="size-4" />
           </StepArrow>
         </span>
         <span className="ml-auto flex items-center gap-1">
-          {flying || preparing || uploading ? null : step.goal === "food-handler" && (!renewal || renewal === "pick" || renewal === "saved") ? (
-            <CardButton onClick={onAdvance}>
-              {!ctx.params.has("pro") ? "Open record" : renewal === "saved" ? "Replay upload" : "Upload sample"}
-            </CardButton>
-          ) : (compassDemo && talkingPoint) || done || (!action && !step.example) ? (
+          {flying || preparing ? null : done || (!action && !step.example) ? (
             <CardButton onClick={onNext}>
               Next <ArrowRight className="size-3.5" />
             </CardButton>
@@ -1286,7 +1350,7 @@ function StepCard({
             )
           )}
         </span>
-      </div>
+      </div>}
     </div>
   )
 }
@@ -1320,7 +1384,7 @@ function StepArrow({ label, disabled, onClick, children }: { label: string; disa
       disabled={disabled}
       aria-label={label}
       title={label}
-      className="flex size-6 items-center justify-center rounded-md text-background/50 transition-colors outline-none hover:bg-background/10 hover:text-background focus-visible:ring-2 focus-visible:ring-brand/60 disabled:pointer-events-none disabled:opacity-30"
+      className={cn("flex items-center justify-center rounded-md transition-colors outline-none hover:bg-background/10 hover:text-background focus-visible:ring-2 focus-visible:ring-brand/60 disabled:pointer-events-none disabled:opacity-30", compassDemo ? "size-7 text-background/80" : "size-6 text-background/50")}
     >
       {children}
     </button>
@@ -1517,11 +1581,11 @@ function CardScreen({ item, index }: { item: Exclude<TourItem, TourStep>; index:
     if (!compassDemo) useUi.getState().setAgentOpen(false)
   }, [item.id])
   useEffect(() => {
-    if (compassDemo) return
     const here = item.kind === "chapter" ? item.chapter : undefined
     const onKey = (e: KeyboardEvent) => {
+      if (compassDemo && (e.defaultPrevented || e.isComposing || SCRIPT[useTour.getState().index] !== item)) return
       if (item.kind !== "intro" && !e.repeat) {
-        const part = partKey(e, here)
+        const part = !compassDemo && partKey(e, here)
         if (part) {
           e.preventDefault()
           e.stopPropagation()
@@ -1536,7 +1600,7 @@ function CardScreen({ item, index }: { item: Exclude<TourItem, TourStep>; index:
           return
         }
       }
-      if (e.key !== "Enter" || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.repeat || e.isComposing) return
+      if (e.key !== "Enter" || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.repeat || e.isComposing || e.defaultPrevented) return
       if (e.target instanceof Element && e.target.closest("[data-tour-layer]")) return
       e.preventDefault()
       e.stopPropagation()
@@ -1588,23 +1652,22 @@ function Glow() {
 function IntroCard({ onStart, onStartAt, starting, onClose }: { onStart: () => void; onStartAt: (step: TourStep) => void; starting?: string; onClose: () => void }) {
   return (
     <>
-      <div className="relative overflow-hidden px-7 pt-7 pb-5">
+      <div className={cn("relative overflow-hidden px-7", compassDemo ? "pt-6 pb-4" : "pt-7 pb-5")}>
         <Glow />
-        {compassDemo && <span className="relative text-[12px] font-medium text-muted-foreground">Iris for Compass · Agenda</span>}
+        {compassDemo && <span className="relative mb-1 block text-[12px] font-medium text-muted-foreground">Iris for Compass</span>}
         <h2 id="tour-card-title" className="relative font-heading text-[28px] leading-[1.15] font-semibold tracking-tight">
-          Guided demo
+          {compassDemo ? "Agenda" : "Guided demo"}
         </h2>
-        {compassDemo && <p className="relative mt-2 text-body-3 text-muted-foreground">The guide follows your actions. Use Next for talking points.</p>}
       </div>
       <div className="mx-7">
         <PartList busy={starting} onStep={onStartAt} />
       </div>
-      <div className="flex items-center justify-end gap-2 px-7 pt-5 pb-6">
+      <div className={cn("flex items-center justify-end gap-2 px-7 pb-6", compassDemo ? "pt-4" : "pt-5")}>
         <Button variant="ghost" className="h-9 rounded-lg" onClick={onClose}>
           Not now
         </Button>
         <Button className="h-9 gap-1.5 rounded-lg px-3.5" onClick={onStart} autoFocus>
-          {compassDemo ? "Start tour" : "Play all"} <ArrowRight className="size-4" />
+          {compassDemo ? "Start" : "Play all"} <ArrowRight className="size-4" />
         </Button>
       </div>
     </>
@@ -1630,11 +1693,12 @@ function PartList({
 }) {
   const [open, setOpen] = useState<ChapterId | undefined>(initial)
   return (
-    <ul className={cn("flex flex-col", dark ? "px-2 pt-2" : "divide-y divide-border overflow-hidden rounded-xl border border-border", compassDemo && "max-h-[calc(100svh-240px)] overflow-y-auto scrollbar-thin")} aria-label="Parts">
+    <ul className={cn("flex flex-col", dark ? "px-2 pt-2" : "divide-y divide-border overflow-hidden rounded-xl border border-border", compassDemo && "max-h-[max(160px,calc(100svh-216px))] overflow-y-auto scrollbar-thin")} aria-label="Parts">
       {CHAPTER_ORDER.map((id) => {
         const c = CHAPTERS[id]
         const expanded = open === id
         const steps = STEPS.filter((s) => s.chapter === id)
+        const twoColumns = !compassDemo && steps.length > 4
         return (
           <li key={id}>
             <button
@@ -1655,8 +1719,8 @@ function PartList({
             </button>
             {expanded && (
               <ol
-                className={cn(steps.length > 4 ? "grid grid-flow-col grid-cols-2 gap-x-1" : "flex flex-col", dark ? "mb-1 ml-[15px] border-l border-background/15 pl-1.5" : "pb-2 pl-[42px] pr-2")}
-                style={steps.length > 4 ? { gridTemplateRows: `repeat(${Math.ceil(steps.length / 2)}, auto)` } : undefined}
+                className={cn(twoColumns ? "grid grid-flow-col grid-cols-2 gap-x-1" : "flex flex-col", dark ? "mb-1 ml-[15px] border-l border-background/15 pl-1.5" : compassDemo ? "px-3 pb-2" : "pb-2 pl-[42px] pr-2")}
+                style={twoColumns ? { gridTemplateRows: `repeat(${Math.ceil(steps.length / 2)}, auto)` } : undefined}
                 aria-label="Steps"
               >
                 {steps.map((s) => {
@@ -1674,6 +1738,7 @@ function PartList({
                           dark
                             ? cn("px-2 py-1 text-[12.5px] hover:bg-background/10 focus-visible:bg-background/10", current ? "bg-background/10 font-semibold text-background" : "text-background/60")
                             : "px-2 py-1.5 text-[13.5px] text-muted-foreground hover:bg-hover hover:text-foreground focus-visible:bg-hover disabled:opacity-60",
+                          compassDemo && !dark && "gap-[15px] py-1 pr-3 pl-[7px] leading-5",
                         )}
                       >
                         {dark && played.includes(s.id) ? (
@@ -1733,7 +1798,8 @@ function ChapterCard({
       <div className="mx-7 flex items-center gap-3 rounded-xl border border-border px-4 py-3" style={{ backgroundColor: `color-mix(in oklch, ${side.color} 7%, transparent)` }}>
         <WorkspaceAvatar ws={ws} size="lg" />
         <span className="min-w-0 flex-1 text-[14px] font-semibold">
-          You&apos;re {ws.kind === "compass" ? "Compass corporate" : `${ws.kind === "buyer" ? "the buyer" : "the agency"}: ${ws.name}`}
+          {compassDemo ? (ws.kind === "compass" ? "Compass program office" : ws.name) :
+            <>You&apos;re {ws.kind === "compass" ? "Compass corporate" : `${ws.kind === "buyer" ? "the buyer" : "the agency"}: ${ws.name}`}</>}
         </span>
         <SideBadge kind={ws.kind} />
       </div>
@@ -1742,10 +1808,10 @@ function ChapterCard({
           <ChevronLeft className="size-4" />
         </Button>
         <Button variant="ghost" className="h-9 rounded-lg" onClick={onExit}>
-          Exit tour
+          {compassDemo ? "Exit" : "Exit tour"}
         </Button>
         <Button className="h-9 gap-1.5 rounded-lg px-3.5" onClick={onPlay} autoFocus>
-          Continue as {ws.kind === "compass" ? "corporate" : ws.kind === "buyer" ? "the buyer" : "the agency"} <ArrowRight className="size-4" />
+          {compassDemo ? "Continue" : `Continue as ${ws.kind === "compass" ? "corporate" : ws.kind === "buyer" ? "the buyer" : "the agency"}`} <ArrowRight className="size-4" />
         </Button>
       </div>
     </>
@@ -1757,11 +1823,11 @@ function FinaleCard({ onReplay, onBack, onClose }: { onReplay: () => void; onBac
     <>
       <div className="relative overflow-hidden px-7 pt-7 pb-5">
         <Glow />
-        <span className="relative text-[12px] font-medium text-muted-foreground">Guided demo</span>
+        {!compassDemo && <span className="relative text-[12px] font-medium text-muted-foreground">Guided demo</span>}
         <h2 id="tour-card-title" className="relative mt-1.5 font-heading text-[28px] leading-tight font-semibold tracking-tight">
-          That&apos;s the program
+          {compassDemo ? "Thank you" : "That’s the program"}
         </h2>
-        <p className="relative mt-1 text-[15px] text-pretty text-muted-foreground">Everything you did is still there to explore.</p>
+        {!compassDemo && <p className="relative mt-1 text-[15px] text-pretty text-muted-foreground">Everything you did is still there to explore.</p>}
       </div>
       <ul className="mx-7 flex flex-col divide-y divide-border overflow-hidden rounded-xl border border-border">
         {CHAPTER_ORDER.map((id, i) => (
@@ -1775,8 +1841,8 @@ function FinaleCard({ onReplay, onBack, onClose }: { onReplay: () => void; onBac
                 <Check className="size-3" strokeWidth={3.2} />
               </span>
               <span className="text-[14px] font-semibold">{CHAPTERS[id].label}</span>
-              <span className="ml-auto hidden items-center gap-1 text-[12.5px] font-medium group-hover:flex group-focus-visible:flex">
-                Play again <ArrowRight className="size-3.5" />
+              <span className={cn("ml-auto items-center gap-1 text-[12.5px] font-medium", compassDemo ? "flex text-muted-foreground" : "hidden group-hover:flex group-focus-visible:flex")}>
+                {!compassDemo && "Play again"} <ArrowRight className="size-3.5" />
               </span>
             </button>
           </motion.li>
@@ -1786,11 +1852,11 @@ function FinaleCard({ onReplay, onBack, onClose }: { onReplay: () => void; onBac
         <Button variant="ghost" size="icon" className="size-9 rounded-lg" onClick={onBack} aria-label="Previous step" title="Previous step" data-tour-card-back>
           <ChevronLeft className="size-4" />
         </Button>
-        <Button variant="ghost" className="mr-auto h-9 gap-1.5 rounded-lg" onClick={onReplay}>
-          <RotateCcw className="size-4" /> Start over
+        <Button variant="ghost" size={compassDemo ? "icon" : "default"} aria-label="Start over" className="mr-auto h-9 gap-1.5 rounded-lg" onClick={onReplay}>
+          <RotateCcw className="size-4" /> {!compassDemo && "Start over"}
         </Button>
-        <Button className="h-9 gap-1.5 rounded-lg px-3.5" onClick={onClose} autoFocus>
-          Explore on my own <ArrowRight className="size-4" />
+        <Button className={cn("h-9 gap-1.5 rounded-lg px-3.5", compassDemo && "bg-black text-white hover:bg-black/85")} onClick={onClose} autoFocus>
+          {compassDemo ? "Get Started" : "Explore on my own"} <ArrowRight className="size-4" />
         </Button>
       </div>
     </>

@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button"
 import { useData, useWorkspace } from "@/hooks/use-app"
 import { useUi } from "@/hooks/use-ui"
 import { downloadCsv, exportName, isSynced, toCsv } from "@/lib/csv"
+import { compassDemo } from "@/lib/demo-mode"
 import { fullName } from "@/lib/format"
 import { prosFor } from "@/lib/metrics"
 import { complianceOf, onboardingOf, standingOf, type ComplianceStatus, type OnboardingStatus, type ProStanding } from "@/lib/pro-profile"
@@ -202,7 +203,9 @@ export function ProfessionalsPage() {
     {
       id: "status",
       header: "Status",
-      info: "New workers finish onboarding when every document their positions need is complete. After that, Iris checks the background check (BGC), I-9, Compass orientation and the food handler or alcohol certs each position needs before every shift.",
+      info: compassDemo
+        ? "Status reflects the worker’s required documents on file: background check, I-9, Compass orientation and any role-specific certificates."
+        : "New workers finish onboarding when every document their positions need is complete. After that, Iris checks the background check (BGC), I-9, Compass orientation and the food handler or alcohol certs each position needs before every shift.",
       sortValue: (r) => (r.standing === "onboarding" ? 30 + r.onboarding.left : TONE_RANK[r.compliance.tone] * 10 + r.compliance.issues.length),
       cell: (r) =>
         r.standing === "onboarding" ? (

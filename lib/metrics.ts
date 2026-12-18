@@ -763,8 +763,10 @@ export function todosFor(data: DemoData, ws: Workspace): Todo[] {
     if (held.length) {
       todos.push({
         id: "verify",
-        title: `${plural(held.length, "document")} Iris couldn't verify`,
-        description: "The agency attested them, but the issuer had no matching record. The workers stay off shifts until you accept or send them back.",
+        title: compassDemo ? `${plural(held.length, "worker")} awaiting document review` : `${plural(held.length, "document")} Iris couldn't verify`,
+        description: compassDemo
+          ? "Review the agency’s submission. Accept the document or send it back for a correction."
+          : "The agency attested them, but the issuer had no matching record. The workers stay off shifts until you accept or send them back.",
         count: held.length,
         href: held.length === 1 ? `/professionals?filter=not_compliant&pro=${held[0].id}` : "/professionals?filter=not_compliant",
         tone: "critical",

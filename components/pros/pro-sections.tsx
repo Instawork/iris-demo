@@ -12,7 +12,7 @@ import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { useWorkspace } from "@/hooks/use-app"
 import { useTour } from "@/hooks/use-tour"
-import { requirementRows, type RequirementRow } from "@/lib/compliance"
+import { itemState, requirementRows, type RequirementRow } from "@/lib/compliance"
 import { dateOf, daysFromToday, formatDateFull, formatDay, formatTimestamp, todayISO } from "@/lib/dates"
 import { compassDemo } from "@/lib/demo-mode"
 import { plural, rate } from "@/lib/format"
@@ -77,7 +77,7 @@ export function ResumeSection({ pro, resume }: { pro: Pro; resume: ProResume }) 
               {fieldglassUsername(pro)}
             </Detail>
           )}
-          <Detail label="Work authorization">No visa needed</Detail>
+          <Detail label="Work authorization">{compassDemo ? `I-9 · ${DOC_STATE[itemState(pro.compliance.i9)].label}` : "No visa needed"}</Detail>
         </dl>
       </Block>
       <Block title="Positions" info="Positions this worker is approved to work on Iris.">
@@ -111,7 +111,7 @@ export function ResumeSection({ pro, resume }: { pro: Pro; resume: ProResume }) 
           ))}
         </div>
       </Block>
-      <Block title="Certifications" info="Taken from the documents the agency has verified.">
+      <Block title="Certifications" info={compassDemo ? "Current certifications in the worker’s document record." : "Taken from the documents the agency has verified."}>
         {resume.certifications.length ? (
           <div className="flex flex-wrap gap-1.5">
             {resume.certifications.map((c) => (
@@ -199,31 +199,49 @@ const DOC_STATE: Record<Exclude<ComplianceState, "not_required">, { label: strin
   missing: { label: "Missing", tone: "critical", icon: XCircle },
 }
 
+function documentTip(id: RequirementId, pro: Pro) {
+  if (compassDemo) {
+    if (id === "i9") return "The employer verifies identity and work authorization on Form I-9. The agency records that verification here."
+    if (id === "foodHandler") return "The agency uploads the card. Iris checks the certificate number format and dates, not the card’s authenticity."
+    if (id === "alcohol" && pro.cityId === "chi") return "The agency can look up Illinois BASSET certificates in the state’s public directory. Iris does not perform that lookup."
+  }
+  return REQUIREMENTS.find((x) => x.id === id)?.description
+}
+
 function docDetail(row: RequirementRow) {
   const { completedOn, expiresOn, verification: v } = row.item ?? {}
   if (v?.result === "rejected") return `Sent back by ${v.reviewedBy}: ${v.reviewNote ?? "needs a new document"}`
   if (row.state === "missing") return "Not received yet"
-  if (row.state === "pending") return v?.result === "needs_review" ? `Iris couldn't verify it: ${v.reason}. Waiting on Compass compliance.` : "Submitted, waiting on results"
+  if (row.state === "pending") {
+    if (v?.result !== "needs_review") return "Submitted, waiting on results"
+    if (compassDemo) return `${v.reason ?? "Verification pending"}. Waiting for Compass compliance review.`
+    return `Iris couldn't verify it: ${v.reason}. Waiting on Compass compliance.`
+  }
   if (row.state === "expired") return expiresOn ? `Expired ${formatDateFull(expiresOn)}` : "Expired"
   if (row.state === "expiring" && expiresOn) return `Expires ${formatDateFull(expiresOn)} · in ${plural(daysFromToday(expiresOn), "day")}`
   return [completedOn && `Completed ${formatDateFull(completedOn)}`, expiresOn && `expires ${formatDateFull(expiresOn)}`].filter(Boolean).join(" · ")
 }
 
 /** Who confirmed a document and how, for anyone checking a Pro's file. */
-function proofLine(row: RequirementRow) {
+function proofLine(row: RequirementRow, pro: Pro) {
   const v = row.item?.verification
   if (!v || v.result !== "verified") return undefined
+  if (compassDemo) {
+    const source = v.reviewedBy ? "Submitted" : row.id === "i9" ? `Verified by ${v.attestedBy}` : "Verification recorded"
+    return `${source} · ${supplier(pro.supplierId).shortName} · ${formatTimestamp(v.at)} CT${v.reviewedBy ? ` · Accepted by ${v.reviewedBy}` : ""}`
+  }
   if (CHECKS[row.id].attested) return `Attested by ${v.attestedBy} · ${formatDateFull(dateOf(v.at))}`
   if (v.file && !v.reviewedBy) return `Uploaded, verified with the issuer · ${formatDateFull(dateOf(v.at))}`
   return `${v.reviewedBy ? `Accepted by ${v.reviewedBy}` : "Verified"} · ${formatDateFull(dateOf(v.at))}`
 }
 
-function VerificationRecord({ verification: v, attested }: { verification: Verification; attested: boolean }) {
+function VerificationRecord({ verification: v, agency, i9 }: { verification: Verification; agency: string; i9: boolean }) {
+  const action = v.result === "verified" && !v.reviewedBy && i9 ? "Verified" : v.file ? "Uploaded" : "Submitted"
   return (
     <div className="ml-7 flex flex-col gap-1 rounded-md bg-page-faded px-3 py-2 text-caption-1" data-tour="verification-record">
-      <span className="font-semibold">{attested ? "Agency attestation" : "Document check"} · {v.checkedWith}</span>
-      <span>{attested ? "Attested" : "Submitted"} by {v.attestedBy} · <time dateTime={v.at}>{formatTimestamp(v.at)} CT</time></span>
-      {!attested && <span className="break-words text-faded">Reference: {v.reference}{v.file && ` · ${v.file}`}</span>}
+      <span className="font-semibold">{i9 ? "Agency verification" : "Document verification"} · {agency}</span>
+      <span>{action} by {v.attestedBy} · <time dateTime={v.at}>{formatTimestamp(v.at)} CT</time></span>
+      {!i9 && <span className="break-words text-faded">Reference: {v.reference}{v.file && ` · ${v.file}`}</span>}
       {v.reviewedBy && <span>Reviewed by {v.reviewedBy}{v.reviewNote && ` · ${v.reviewNote}`}</span>}
     </div>
   )
@@ -249,10 +267,10 @@ export function DocumentsSection({ pro, canComplete }: { pro: Pro; canComplete: 
     if (!next || !row || row.item?.status !== "complete") return
     const cleared = standingOf(next) === "compliant"
     if (pro.status === "onboarding" && cleared) toast.success(`${pro.firstName} finished onboarding`, { description: "Buyers and Compass now see them as compliant." })
-    else if (wasBlocked && cleared) toast.success(`${pro.firstName} is cleared to work again`, { description: `${row.label} ${how}.` })
+    else if (wasBlocked && cleared) toast.success(compassDemo ? `${pro.firstName}’s required documents are complete` : `${pro.firstName} is cleared to work again`, { description: `${row.label} ${how}.` })
   }
 
-  /** One click: Iris asks the issuer, or records the agency's attestation, and the row turns green where it is. */
+  /** Record the verification without leaving the worker's documents. */
   const clear = async (requirement: RequirementId) => {
     const found = readDocument(requirement, pro.id, todayISO())
     setChecking(requirement)
@@ -287,14 +305,14 @@ export function DocumentsSection({ pro, canComplete }: { pro: Pro; canComplete: 
           const Icon = meta.icon
           const actionable = canComplete && row.state !== "complete"
           const held = row.item?.verification?.result === "needs_review" && row.state === "pending"
-          const issuer = CHECKS[row.id].attested ? undefined : readDocument(row.id, pro.id, todayISO()).provider
+          const attest = !compassDemo && CHECKS[row.id].attested
           const verification = compassDemo && (reviewer || canComplete) ? row.item?.verification : undefined
-          const proof = verification ? undefined : proofLine(row)
+          const proof = verification ? undefined : proofLine(row, pro)
           return (
             <li key={row.id} data-requirement={row.id} className="flex flex-col gap-2 px-3 py-2.5">
               <div className="flex items-center gap-3">
                 <Icon className={cn("size-4 shrink-0", toneText[meta.tone])} />
-                <Tip content={REQUIREMENTS.find((x) => x.id === row.id)?.description}>
+                <Tip content={documentTip(row.id, pro)}>
                   <span className="flex min-w-0 flex-1 flex-col">
                     <span className="text-body-3 font-semibold">{row.label}</span>
                     <span className="text-caption-1 text-faded">{docDetail(row)}</span>
@@ -342,12 +360,12 @@ export function DocumentsSection({ pro, canComplete }: { pro: Pro; canComplete: 
                   >
                     {checking === row.id ? (
                       <>
-                        <Loader2 className="size-3 animate-spin" /> {issuer ? "Verifying" : "Attesting"}
+                        <Loader2 className="size-3 animate-spin" /> {attest ? "Attesting" : "Verifying"}
                       </>
-                    ) : issuer ? (
-                      "Verify"
-                    ) : (
+                    ) : attest ? (
                       "Attest"
+                    ) : (
+                      "Verify"
                     )}
                   </Button>
                 ) : (
@@ -368,7 +386,7 @@ export function DocumentsSection({ pro, canComplete }: { pro: Pro; canComplete: 
                   }}
                 />
               )}
-              {verification && <VerificationRecord verification={verification} attested={!!CHECKS[row.id].attested} />}
+              {verification && <VerificationRecord verification={verification} agency={supplier(pro.supplierId).name} i9={row.id === "i9"} />}
               {sending === row.id && (
                 <div className="flex gap-2 pl-7">
                   <input
